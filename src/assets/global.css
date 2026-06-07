@@ -1,0 +1,186 @@
+/* 宝哥智能体 - 暗黑主题 */
+:root {
+  --primary: #ff6b6b;
+  --primary-light: #ff8787;
+  --primary-dark: #ee5a52;
+  --secondary: #ff4757;
+  --accent: #ffa502;
+  --success: #26de81;
+  --warning: #fed330;
+  --error: #fc5c65;
+
+  --bg: #0a0a0a;
+  --bg-light: #151515;
+  --bg-card: #1a1a1a;
+  --bg-card-alt: #222;
+  --bg-hover: rgba(255,255,255,0.03);
+
+  --text: #f0f0f0;
+  --text-secondary: #999;
+  --text-muted: #666;
+
+  --border: rgba(255,255,255,0.06);
+  --border-light: rgba(255,255,255,0.1);
+  --border-input: rgba(255,255,255,0.08);
+
+  --shadow: rgba(0,0,0,0.3);
+  --radius: 8px;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  background: var(--bg); color: var(--text);
+  font-size: 14px; line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+/* Ant Design 全局覆写 */
+.ant-layout { background: transparent !important; }
+.ant-layout-sider { background: transparent !important; }
+
+/* 卡片 */
+.ant-card {
+  background: var(--bg-card) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: var(--radius) !important;
+  box-shadow: 0 1px 3px var(--shadow);
+}
+.ant-card-head {
+  border-bottom: 1px solid var(--border) !important;
+  min-height: 48px !important;
+  padding: 0 20px !important;
+}
+.ant-card-head-title {
+  font-size: 14px !important; font-weight: 600 !important; color: var(--text) !important;
+}
+.ant-card-body { padding: 20px !important; }
+
+/* 按钮 */
+.ant-btn {
+  border-radius: 6px !important; font-size: 13px !important;
+  height: 36px; padding: 0 16px;
+  transition: all .2s;
+}
+.ant-btn-primary {
+  background: var(--primary) !important;
+  border-color: var(--primary) !important;
+  box-shadow: 0 2px 8px rgba(255,107,107,0.25) !important;
+}
+.ant-btn-primary:hover {
+  background: var(--primary-light) !important;
+  border-color: var(--primary-light) !important;
+}
+
+/* 输入框 */
+.ant-input, .ant-input-password {
+  background: rgba(255,255,255,0.04) !important;
+  border: 1px solid var(--border-input) !important;
+  color: var(--text) !important;
+  border-radius: 6px !important;
+  font-size: 13px !important;
+  height: 36px;
+}
+.ant-input:hover, .ant-input:focus {
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 2px rgba(255,107,107,0.1) !important;
+}
+.ant-input::placeholder { color: #555 !important; }
+
+/* TextArea */
+.ant-input-affix-wrapper {
+  background: rgba(255,255,255,0.04) !important;
+  border-color: var(--border-input) !important;
+}
+textarea.ant-input {
+  background: rgba(255,255,255,0.04) !important;
+  border-color: var(--border-input) !important;
+  color: var(--text) !important;
+  resize: none;
+}
+textarea.ant-input:focus { border-color: var(--primary) !important; }
+
+/* 选择器 */
+.ant-select-selector {
+  background: rgba(255,255,255,0.04) !important;
+  border-color: var(--border-input) !important;
+  color: var(--text) !important;
+  border-radius: 6px !important;
+  height: 36px !important;
+}
+.ant-select-dropdown { background: #1a1a1a !important; border: 1px solid var(--border) !important; }
+.ant-select-item { color: var(--text-secondary) !important; }
+.ant-select-item-option-selected { background: rgba(255,107,107,0.1) !important; color: var(--primary) !important; }
+
+/* 表格 */
+.ant-table {
+  background: transparent !important; color: var(--text) !important;
+  font-size: 13px;
+}
+.ant-table-thead > tr > th {
+  background: rgba(255,255,255,0.03) !important;
+  color: var(--text-secondary) !important;
+  border-bottom: 1px solid var(--border) !important;
+  font-size: 12px; font-weight: 500;
+}
+.ant-table-tbody > tr > td {
+  border-bottom: 1px solid var(--border) !important;
+}
+.ant-table-tbody > tr:hover > td {
+  background: rgba(255,255,255,0.02) !important;
+}
+
+/* 标签 */
+.ant-tag {
+  border-radius: 4px !important; font-size: 11px !important;
+  border: none !important;
+}
+
+/* 分割线 */
+.ant-divider { border-color: var(--border) !important; }
+
+/* 步骤条 */
+.ant-steps-item-title { color: var(--text-secondary) !important; font-size: 13px !important; }
+.ant-steps-item-process .ant-steps-item-title { color: var(--primary) !important; }
+.ant-steps-item-finish .ant-steps-item-title { color: var(--success) !important; }
+
+/* 分页头部 */
+.ant-page-header { padding: 0 0 16px 0 !important; }
+.ant-page-header-heading-title { font-size: 20px !important; color: var(--text) !important; }
+.ant-page-header-heading-sub-title { font-size: 13px !important; color: var(--text-muted) !important; }
+
+/* 滑块 */
+.ant-slider-track { background: var(--primary) !important; }
+.ant-slider-handle { border-color: var(--primary) !important; }
+
+/* 空状态 */
+.ant-empty-description { color: var(--text-muted) !important; }
+
+/* 进度条 */
+.ant-progress-text { color: var(--text-secondary) !important; }
+
+/* 模态框 */
+.ant-modal-content {
+  background: var(--bg-card) !important;
+  border: 1px solid var(--border) !important;
+}
+.ant-modal-header { background: transparent !important; border-bottom: 1px solid var(--border) !important; }
+.ant-modal-title { color: var(--text) !important; }
+
+/* 表单标签 */
+.ant-form-item-label > label { color: var(--text-secondary) !important; font-size: 13px !important; }
+
+/* Tab */
+.ant-tabs-nav { margin-bottom: 16px !important; }
+.ant-tabs-tab { color: var(--text-secondary) !important; }
+.ant-tabs-tab-active { color: var(--primary) !important; }
+.ant-tabs-ink-bar { background: var(--primary) !important; }
+
+/* Checkbox */
+.ant-checkbox-wrapper { color: var(--text-secondary) !important; }
+
+/* Menu 全局 */
+.ant-menu { color: var(--text-secondary) !important; }
+.ant-menu-item-icon { font-size: 16px !important; }

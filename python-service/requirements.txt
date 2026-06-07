@@ -1,0 +1,9 @@
+fastapi>=0.104.0
+uvicorn>=0.24.0
+pydantic>=2.5.0
+# AI 模型（按需安装）
+# funasr>=1.0.0          # 语音识别
+# cosyvoice              # 语音克隆（阿里达摩院）
+# torch>=2.0.0
+# torchaudio>=2.0.0
+# musetalk               # 数字人唇形驱动（腾讯）

@@ -1,0 +1,14 @@
+{
+  "template_id": "t1",
+  "name": "经典黄白 T1",
+  "version": "1.0",
+  "description": "支持关键词高亮和多种字幕动画效果",
+  "project_settings": { "width": 1080, "height": 1920, "fps": 30, "duration": 30, "background": "#000000" },
+  "global_elements": {
+    "h1": { "content": "{{h1}}", "style": { "fontSize": 125, "fontFamily": "思源宋体", "color": "#F6EE7C", "position": [540, 120], "bold": true }, "animation_duration": 0.8, "duration": "all" },
+    "h2": { "content": "{{h2}}", "style": { "fontSize": 120, "fontFamily": "思源宋体", "color": "#FFFFFF", "position": [540, 260] }, "animation_duration": 0.6, "duration": "all" }
+  },
+  "subtitle_config": { "position": [540, 1500], "style": { "fontSize": 95, "fontFamily": "思源宋体", "color": "#FFFFFF" }, "animation_options": ["fade_in", "zoom_in", "zoom_out", "bounce_in"], "highlight_style": { "color": "#F6EE7C", "bold": true } },
+  "pip_config": { "position": "center", "scale": 1 },
+  "content_prompts": { "h1": "请生成一个吸引人的主标题,8个字以内，如：世界上最好的养生", "h2": "请生成一个简洁的副标题，6个字以内，如：是情绪稳定", "subtitles": "请分析以下字幕内容，提取关键词并选择动画效果" }
+}

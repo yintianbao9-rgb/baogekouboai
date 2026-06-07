@@ -1,0 +1,46 @@
+{
+  "name": "qingyu-clone",
+  "version": "1.0.0",
+  "description": "宝哥智能体 - AI口播视频量产工具",
+  "main": "electron/main/main.js",
+  "scripts": {
+    "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "dev:renderer": "vite",
+    "dev:electron": "electron .",
+    "build:renderer": "vite build",
+    "build": "vite build && electron-builder",
+    "python:install": "cd python-service && python3 -m venv venv && source venv/bin/activate && pip install -r requirements.txt",
+    "python:start": "cd python-service && source venv/bin/activate && python server.py"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.6.0",
+    "axios": "^1.6.2",
+    "uuid": "^13.0.0",
+    "wavesurfer.js": "^7.12.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.0.0",
+    "concurrently": "^8.2.0",
+    "electron": "^29.4.6",
+    "electron-builder": "^24.0.0",
+    "vite": "^5.0.0",
+    "vue": "^3.5.0",
+    "vue-router": "^4.3.0",
+    "pinia": "^2.1.0",
+    "ant-design-vue": "^4.2.0",
+    "wait-on": "^7.0.0"
+  },
+  "build": {
+    "appId": "com.clone.qingyu",
+    "productName": "宝哥智能体",
+    "directories": { "output": "dist-electron" },
+    "mac": { "target": "dmg", "icon": "resources/assets/logo_icon.icns" },
+    "files": [
+      "electron/**/*",
+      "dist/**/*",
+      "resources/**/*",
+      "!python-service/venv/**",
+      "!node_modules/**"
+    ]
+  }
+}
