@@ -21,7 +21,7 @@
             <div class="hd"><b class="n">1</b>提取文案<b class="q">?</b></div>
             <div class="bd">
               <div class="lb">视频链接</div>
-              <div class="r"><a-input v-model:value="parseUrl" placeholder="请输入视频链接" size="small"/><a-button type="primary" size="small" :loading="parsing" @click="doParse">提取文案</a-button><a-button size="small" @click="syncCookies">🔄 同步Cookie</a-button></div>
+              <div class="r"><a-input v-model:value="parseUrl" placeholder="粘贴链接或上传视频文件" size="small"/><a-button type="primary" size="small" :loading="parsing" @click="doParse">提取文案</a-button><a-button size="small" @click="uploadVideoForASR">📁 上传视频</a-button><a-button size="small" @click="syncCookies">🔄 Cookie</a-button></div>
               <div class="lb">原文案</div>
               <a-textarea v-model:value="scriptText" :rows="9" placeholder="提取的文案将显示在这里..."/>
               <div class="r" style="margin-top:4px"><a-button size="small" @click="pasteClipboard">粘贴</a-button><a-button size="small" @click="copyScript">复制</a-button><a-button size="small" @click="scriptText=''">清空</a-button><span class="cnt" style="margin-left:auto">{{ scriptText.length }}字</span></div>
@@ -155,7 +155,15 @@ const dhImage=ref(null),workMode=ref('manual'),clipMute=ref(false)
 
 onMounted(async()=>{try{const s=await window.api.python.getStatus()}catch{}})
 
-async function doParse(){if(!parseUrl.value)return;parsing.value=true;const r=await window.api.python.call('videoParserModule','parse',{share_url:parseUrl.value});parsing.value=false;if(r.success){const d=r.data;scriptText.value=d.extracted_text||d.description||d.title||'';message.success(`解析完成: ${d.platform}`)}}
+async function doParse(){if(!parseUrl.value)return;parsing.value=true
+// 用 Electron net（绕过 CORS）直接调 copypilot
+const r=await window.api.videoParser.parse(parseUrl.value)
+parsing.value=false
+if(r.success){
+  scriptText.value=r.data?.extracted_text||r.data?.description||''
+  message.success(`提取完成 ${scriptText.value.length}字`)
+} else {message.error(r.error||'提取失败')}
+}
 async function aiWrite(){if(!scriptText.value){message.warn('先输入文案');return};prevScript.value=scriptText.value;aiWriting.value=true;const r=await window.api.python.call('llmModule','sendMessage',{prompt:`改写以下文案，更口语化有感染力，150字：\n${scriptText.value}`});aiWriting.value=false;if(r.success)scriptText.value=r.data}
 function undoRewrite(){if(prevScript.value){scriptText.value=prevScript.value;prevScript.value='';showCompare.value=false;message.success('已撤销')}}
 async function aiTitle(){if(!scriptText.value)return;const r=await window.api.python.call('llmModule','sendMessage',{prompt:`生成视频标题8字内：\n${scriptText.value.slice(0,200)}`});if(r.success)titleH1.value=r.data}
@@ -166,6 +174,21 @@ async function doCompose(){if(!ttsAudio.value){message.warn('先生成配音');r
 async function doDigitalHuman(){if(!ttsAudio.value)return;dhRunning.value=true;const d=await window.api.file.getTempDir();const r=await window.api.python.call('humanModule','generateDigitalHuman',{audio_file:ttsAudio.value,video_file:dhImage.value?.path||'',output_dir:d,model_version:'aliyun720'});dhRunning.value=false;if(r.success){outputVideo.value=r.data.output_file;message.success('数字人完成')}}
 
 function pasteClipboard(){navigator.clipboard.readText().then(t=>{if(t)scriptText.value=t})}
+async function uploadVideoForASR(){
+  const i=document.createElement('input');i.type='file';i.accept='video/*,audio/*'
+  i.onchange=async e=>{
+    const f=e.target.files[0];if(!f)return
+    message.loading('提取音频并转文字...',0)
+    try{
+      const r=await window.api.python.call('videoParserModule','transcribe_file',{file_path:f.path})
+      message.destroy()
+      if(r.success && r.data.extracted_text){
+        scriptText.value=r.data.extracted_text
+        message.success(`提取完成 ${r.data.extracted_text.length}字`)
+      }else{message.error(r.error||'转写失败')}
+    }catch(e){message.destroy();message.error(e.message)}
+  };i.click()
+}
 async function syncCookies(){try{const r=await fetch('http://localhost:8899/api/sync-cookies');const d=await r.json();message[d.ok?'success':'error'](d.ok?'Cookie已同步，现在可以提取了':'同步失败，请先在Chrome登录douyin.com')}catch(e){message.error('逐字稿服务未启动')}}
 function copyScript(){navigator.clipboard.writeText(scriptText.value).then(()=>message.success('已复制'))}
 async function saveDraft(){if(!scriptText.value){message.warn('无内容可保存');return};await window.api.db.create('draft',{id:'draft_'+Date.now(),title:titleH1.value||'未命名',template_id:'manual',content:JSON.stringify({text:scriptText.value,title:titleH1.value,voice:voiceId.value,speed:ttsSpeed.value})});message.success('草稿已保存')}

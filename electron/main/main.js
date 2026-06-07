@@ -344,7 +344,28 @@ function registerAllIpc() {
   })
 
   // ─── 视频解析 ───
-  registerIpc('video-parser:parse', async (url) => callPythonModule('videoParserModule', 'parse', {"share_url": url}))
+  registerIpc('video-parser:parse', async (url) => {
+    // 优先用 Electron net 调 copypilot（绕过CORS）
+    try {
+      const { net } = require('electron')
+      const result = await new Promise((resolve, reject) => {
+        const req = net.request({
+          method: 'POST', url: 'https://copypilot.cc/api/extract',
+          headers: { 'Content-Type': 'application/json' }
+        })
+        let data = ''
+        req.on('response', res => { res.on('data', c => data += c); res.on('end', () => resolve(data)) })
+        req.on('error', reject)
+        req.write(JSON.stringify({ url, type: 'link' }))
+        req.end()
+      })
+      const d = JSON.parse(result)
+      const text = d?.data?.text || d?.text || d?.data?.title || d?.title || ''
+      if (text) return { success: true, data: { extracted_text: text, description: text, platform: 'douyin', title: text.slice(0,50) } }
+    } catch(e) { console.log('[Parser] copypilot net err:', e.message) }
+    // 回退 Python
+    return callPythonModule('videoParserModule', 'parse', { share_url: url })
+  })
   registerIpc('video-parser:parse-and-extract', async (url) => callPythonModule('videoParserModule', 'parseAndExtract', {"share_url": url}))
   registerIpc('video-parser:validate-url', async (url) => callPythonModule('videoParserModule', 'validateUrl', {"url": url}))
 
@@ -545,7 +566,22 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      webSecurity: false
+      webSecurity: false,
+      // 允许跨域请求
+      session: (() => {
+        const ses = require('electron').session.defaultSession
+        ses.webRequest.onHeadersReceived((details, callback) => {
+          callback({
+            responseHeaders: {
+              ...details.responseHeaders,
+              'Access-Control-Allow-Origin': ['*'],
+              'Access-Control-Allow-Methods': ['*'],
+              'Access-Control-Allow-Headers': ['*']
+            }
+          })
+        })
+        return ses
+      })()
     }
   })
 
@@ -578,13 +614,22 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null })
 }
 
+// ─── 逐字稿服务 ──────────────────────────────────
+function startTranscriberService() {
+  const { spawn } = require('child_process')
+  const scriptDir = require('path').join(require('os').homedir(), '.openclaw', 'workspace', 'scripts')
+  const proc = spawn('python3', ['transcriber_web.py'], { cwd: scriptDir })
+  proc.stderr.on('data', d => {}) // 静默
+  proc.on('error', () => {})
+}
+
 // ─── 应用生命周期 ─────────────────────────────────
 app.whenReady().then(async () => {
   initDatabase()
   registerAllIpc()
   createWindow()
-  // 异步启动 Python 服务（不阻塞）
   startPythonService().catch(() => {})
+  startTranscriberService()
 
   app.on('activate', () => { if (!mainWindow) createWindow() })
 })
