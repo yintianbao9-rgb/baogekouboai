@@ -1,0 +1,5 @@
+{
+  "prompt": "A person speaking naturally with subtle facial expressions and gentle head movements. Looking directly at the camera, clear lips moving in sync with audio.",
+  "cond_image": "input/test.jpg",
+  "audio": "input/test.wav"
+}

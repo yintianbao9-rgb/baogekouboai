@@ -1,9 +1,26 @@
+# ─── 核心框架 ───────────────────────────────────────
 fastapi>=0.104.0
 uvicorn>=0.24.0
 pydantic>=2.5.0
-# AI 模型（按需安装）
-# funasr>=1.0.0          # 语音识别
-# cosyvoice              # 语音克隆（阿里达摩院）
+python-multipart>=0.0.9
+
+# ─── AI / 语音 ────────────────────────────────────
+# faster-whisper>=1.0.0    # 本地 ASR（免费，推荐安装）
+# funasr>=1.0.0           # 阿里 FunASR（中文 ASR，需另行安装模型）
+# librosa>=0.10.0          # 音频时长分析
+# soundfile>=0.12.0        # 音频读写（依赖 libsndfile）
+# Pillow>=10.0.0           # 图片处理（数字人水印 / 超分预处理）
+dashscope>=1.20.0          # 阿里云 DashScope（ASR / 通义万相 S2V）
+ volcengine-python-sdk-mas>=1.0.0   # 火山引擎语音
+
+# ─── 数字人（按需安装） ───────────────────────────────
 # torch>=2.0.0
 # torchaudio>=2.0.0
-# musetalk               # 数字人唇形驱动（腾讯）
+# musetalk>=0.1.0          # 腾讯 MuseTalk 唇形驱动
+# SadTalker                 # 需手动 clone 到 ~/SadTalker
+
+# ─── 实用工具 ───────────────────────────────────────
+requests>=2.31.0
+mutagen>=1.47.0            # MP3 时长读取
+numpy>=1.24.0
+yt-dlp>=2025.6.9

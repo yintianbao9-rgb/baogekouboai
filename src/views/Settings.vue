@@ -3,6 +3,25 @@
     <a-page-header title="设置" sub-title="API 配置和应用设置" />
 
     <div class="cards">
+      <!-- 账号快捷 -->
+      <a-card class="svc-card" size="small">
+        <template #title>👤 账号</template>
+        <div class="status-line">
+          <span class="status-label">状态：</span>
+          <a-tag color="success">已登录</a-tag>
+        </div>
+        <div class="status-line">
+          <span class="status-label">会员：</span>
+          <a-tag :color="isVip ? 'warning' : 'default'">
+            {{ isVip ? `VIP · ${vipDays}天` : '普通用户' }}
+          </a-tag>
+        </div>
+        <a-space style="margin-top:10px">
+          <a-button size="small" @click="goAccount">账号设置</a-button>
+          <a-button size="small" type="primary" @click="goAccount">开通会员</a-button>
+        </a-space>
+      </a-card>
+
       <!-- MiniMax 语音 -->
       <a-card class="svc-card" size="small">
         <template #title>🎙️ MiniMax 语音</template>
@@ -48,6 +67,116 @@
         </a-form>
       </a-card>
 
+      <!-- 火山引擎（语音识别 + LLM） -->
+      <a-card class="svc-card" size="small">
+        <template #title>🔥 火山引擎（豆包）</template>
+        <a-form layout="vertical" size="small">
+          <a-form-item label="API Key">
+            <a-input-password v-model:value="huoshanKey" placeholder="火山引擎 API Key（豆包 LLM / 语音识别）" />
+          </a-form-item>
+          <a-form-item label="使用场景">
+            <a-checkbox-group v-model:value="huoshanScenarios">
+              <a-checkbox value="llm">LLM 文案生成</a-checkbox>
+              <a-checkbox value="asr">语音识别（ASR）</a-checkbox>
+            </a-checkbox-group>
+          </a-form-item>
+          <a-space>
+            <a-button type="primary" size="small" @click="saveHuoshan">保存</a-button>
+            <a-button size="small" @click="testHuoshan" :loading="testingHuoshan">测试连接</a-button>
+          </a-space>
+        </a-form>
+      </a-card>
+
+      <!-- InfiniteTalk（本地 GPU，开源免费） -->
+      <a-card class="svc-card" size="small">
+        <template #title>🤖 InfiniteTalk（开源数字人）</template>
+        <div class="status-line">
+          <span class="status-label">GPU：</span>
+          <a-tag :color="itGpuOk ? 'success' : 'error'">
+            {{ itGpuOk ? `${itVram}GB 可用` : '未检测到 GPU' }}
+          </a-tag>
+        </div>
+        <div class="status-line">
+          <span class="status-label">权重：</span>
+          <a-tag :color="itWeights ? 'success' : 'warning'">
+            {{ itWeights ? '已下载' : '未下载（首次生成时自动下载）' }}
+          </a-tag>
+        </div>
+        <div class="status-line">
+          <span class="status-label">服务：</span>
+          <a-tag :color="itService ? 'success' : 'default'">
+            {{ itService ? '运行中' : '未启动' }}
+          </a-tag>
+        </div>
+        <p class="it-req">
+          ⚠️ 需要 NVIDIA GPU（推荐 40GB+ VRAM，如 A100 或 4090×2）
+        </p>
+        <a-space style="margin-top:8px">
+          <a-button size="small" @click="checkITStatus" :loading="checkingIT">检查状态</a-button>
+          <a-button size="small" @click="installIT" :loading="installingIT">安装 & 启动</a-button>
+        </a-space>
+      </a-card>
+
+      <!-- 阿里云（通义万相 S2V / 达摩 ASR） -->
+      <a-card class="svc-card" size="small">
+        <template #title>☁️ 阿里云（DashScope）</template>
+        <a-form layout="vertical" size="small">
+          <a-form-item label="API Key">
+            <a-input-password v-model:value="aliyunKey" placeholder="阿里云 DashScope API Key" />
+          </a-form-item>
+          <a-form-item label="使用场景">
+            <a-checkbox-group v-model:value="aliyunScenarios">
+              <a-checkbox value="s2v">数字人（S2V）</a-checkbox>
+              <a-checkbox value="asr">语音识别（ASR）</a-checkbox>
+            </a-checkbox-group>
+          </a-form-item>
+          <a-space>
+            <a-button type="primary" size="small" @click="saveAliyun">保存</a-button>
+            <a-button size="small" @click="testAliyun" :loading="testingAliyun">测试连接</a-button>
+          </a-space>
+        </a-form>
+      </a-card>
+
+      <!-- 火山引擎数字人（备份通道） -->
+      <a-card class="svc-card" size="small">
+        <template #title>🌋 火山引擎数字人（备份）</template>
+        <a-form layout="vertical" size="small">
+          <a-form-item label="AccessKey (AK)">
+            <a-input-password v-model:value="volcAk" placeholder="火山引擎 AccessKey ID" />
+          </a-form-item>
+          <a-form-item label="SecretKey (SK)">
+            <a-input-password v-model:value="volcSk" placeholder="火山引擎 Secret AccessKey" />
+          </a-form-item>
+          <a-space>
+            <a-button type="primary" size="small" @click="saveVolc">保存</a-button>
+            <a-button size="small" @click="testVolc" :loading="testingVolc">检查配置</a-button>
+          </a-space>
+          <p class="it-req" style="margin-top:8px">
+            ⚠️ 数字人 API 需在火山控制台单独开通；如未开通，提交时会自动切阿里云
+          </p>
+        </a-form>
+      </a-card>
+
+      <!-- 虎皮椒支付 -->
+      <a-card class="svc-card" size="small">
+        <template #title>💰 虎皮椒支付</template>
+        <a-form layout="vertical" size="small">
+          <a-form-item label="APPID">
+            <a-input v-model:value="hupijiaoAppid" placeholder="虎皮椒 APPID" />
+          </a-form-item>
+          <a-form-item label="APPKEY">
+            <a-input-password v-model:value="hupijiaoAppkey" placeholder="虎皮椒 APPKEY" />
+          </a-form-item>
+          <a-form-item label="回调地址">
+            <a-input v-model:value="hupijiaoNotifyUrl" placeholder="https://your-domain.com/payment/notify" />
+          </a-form-item>
+          <a-space>
+            <a-button type="primary" size="small" @click="saveHupijiao">保存</a-button>
+            <a-button size="small" @click="goHupijiao">注册虎皮椒</a-button>
+          </a-space>
+        </a-form>
+      </a-card>
+
       <!-- 服务 -->
       <a-card class="svc-card" size="small">
         <template #title>⚙️ 服务</template>
@@ -84,6 +213,28 @@ const testingLLM = ref(false)
 const pyReady = ref(false)
 const modules = ref([])
 
+const huoshanKey = ref('')
+const huoshanScenarios = ref(['llm', 'asr'])
+const testingHuoshan = ref(false)
+
+const aliyunKey = ref('')
+const aliyunScenarios = ref(['s2v', 'asr'])
+const testingAliyun = ref(false)
+
+const itGpuOk = ref(false)
+const itVram = ref(0)
+const itWeights = ref(false)
+const itService = ref(false)
+const checkingIT = ref(false)
+const installingIT = ref(false)
+
+const isVip = ref(false)
+const vipDays = ref(0)
+
+function goAccount() {
+  window.location.hash = '#/account'
+}
+
 const llmPlaceholder = computed(() => llmUrl.value?.includes('deepseek') ? 'https://api.deepseek.com/v1' : 'https://ark.cn-beijing.volces.com/api/v3/responses')
 const modelPlaceholder = computed(() => llmUrl.value?.includes('deepseek') ? 'deepseek-chat' : 'doubao-seed-2-0-pro-260215')
 
@@ -95,7 +246,20 @@ onMounted(async () => {
     llmKey.value = cfg.llm_api_key || cfg.huoshan_api_key || ''
     llmUrl.value = cfg.llm_base_url || ''
     llmModel.value = cfg.llm_model || ''
+    huoshanKey.value = cfg.huoshan_api_key || ''
+    aliyunKey.value = cfg.aliyun_api_key || ''
     await refreshStatus()
+    // 检查 VIP 状态
+    try {
+      const profile = await window.api.user.getProfile()
+      if (profile.success && profile.data?.user) {
+        isVip.value = profile.data.user.is_vip
+        if (profile.data.user.vip_expire_at) {
+          const diff = new Date(profile.data.user.vip_expire_at) - new Date()
+          vipDays.value = Math.max(0, Math.floor(diff / 86400000))
+        }
+      }
+    } catch {}
   } catch {}
 })
 
@@ -140,12 +304,127 @@ async function restartPython() {
   await window.api.python.control('all', 'restart')
   message.success('已重启')
 }
+async function checkITStatus() {
+  checkingIT.value = true
+  try {
+    const r = await window.api.python.call('infinitetalkModule', 'get_status', {})
+    if (r.success) {
+      itGpuOk.value = r.data.gpu_available
+      itVram.value = r.data.vram_gb
+      itWeights.value = r.data.weights_present
+      itService.value = r.data.service_running
+      const recommended = r.data.recommended
+      if (recommended) {
+        message.success(`InfiniteTalk 就绪！VRAM ${itVram.value}GB 满足要求`)
+      } else if (itGpuOk.value) {
+        message.warning(`GPU ${itVram.value}GB 低于推荐值 40GB，建议使用阿里云万相`)
+      } else {
+        message.error('未检测到 NVIDIA GPU，InfiniteTalk 需要 GPU 运行')
+      }
+    } else {
+      message.error(r.error || '状态检查失败')
+    }
+  } catch (e) { message.error(e.message) }
+  checkingIT.value = false
+}
+async function installIT() {
+  installingIT.value = true
+  message.loading('正在安装 InfiniteTalk（首次需下载 ~30GB 权重，请耐心等待）...', 3)
+  try {
+    const r = await window.api.python.call('infinitetalkModule', 'ensure_ready', {})
+    if (r.success && r.data.status === 'ready') {
+      itService.value = true
+      message.success('InfiniteTalk 安装并启动成功！')
+    } else {
+      message.error(r.data?.reason || '安装失败')
+    }
+  } catch (e) { message.error(e.message) }
+  installingIT.value = false
+}
+async function saveHuoshan() {
+  await window.api.config.updateCategory('huoshan', {
+    huoshan_api_key: huoshanKey.value,
+  })
+  message.success('火山引擎配置已保存')
+}
+async function testHuoshan() {
+  testingHuoshan.value = true
+  const r = await window.api.python.call('llmModule', 'sendMessage', { prompt: '回复OK' })
+  testingHuoshan.value = false
+  r.success ? message.success('连接成功') : message.error(r.error || '测试失败')
+}
+async function saveAliyun() {
+  await window.api.config.updateCategory('aliyun', {
+    aliyun_api_key: aliyunKey.value,
+  })
+  message.success('阿里云配置已保存')
+}
+async function testAliyun() {
+  testingAliyun.value = true
+  try {
+    // 用一次最便宜的方式试连通（提交 5s 任务然后取消 - aliyun 暂不支持，先 ping）
+    const r = await window.api.python.call('humanModule', 'get_status', { engine: 'aliyun720' })
+    // get_status 暂未实现，下面用最简探测
+    message.success(r?.success ? '阿里云连通' : '请直接用真实任务测试')
+  } catch (e) { message.error(e.message) }
+  testingAliyun.value = false
+}
+
+const volcAk = ref('')
+const volcSk = ref('')
+const testingVolc = ref(false)
+async function saveVolc() {
+  await window.api.config.updateCategory('volcengine', {
+    volcengine_ak: volcAk.value,
+    volcengine_sk: volcSk.value,
+  })
+  message.success('火山引擎配置已保存')
+}
+async function testVolc() {
+  testingVolc.value = true
+  try {
+    const r = await window.api.python.call('volcengineDhModule', 'get_status', {})
+    if (r.success && r.data.ready) {
+      message.success('火山引擎 AK/SK 已就绪')
+    } else {
+      message.warning('AK 或 SK 未配置')
+    }
+  } catch (e) { message.error(e.message) }
+  testingVolc.value = false
+}
+
+const hupijiaoAppid = ref('')
+const hupijiaoAppkey = ref('')
+const hupijiaoNotifyUrl = ref('')
+async function saveHupijiao() {
+  await window.api.config.updateCategory('hupijiao', {
+    hupijiao_appid: hupijiaoAppid.value,
+    hupijiao_appkey: hupijiaoAppkey.value,
+    hupijiao_notify_url: hupijiaoNotifyUrl.value,
+  })
+  message.success('虎皮椒配置已保存')
+}
+function goHupijiao() {
+  window.open('https://www.xunhupay.com', '_blank')
+}
+
+// 加载新加的配置
+onMounted(async () => {
+  try {
+    const cfg = await window.api.config.getAll()
+    volcAk.value = cfg.volcengine_ak || ''
+    volcSk.value = cfg.volcengine_sk || ''
+    hupijiaoAppid.value = cfg.hupijiao_appid || ''
+    hupijiaoAppkey.value = cfg.hupijiao_appkey || ''
+    hupijiaoNotifyUrl.value = cfg.hupijiao_notify_url || ''
+  } catch {}
+})
 </script>
 
 <style scoped>
 .settings { max-width: 1000px; margin: 0 auto; }
 
-.cards { display: grid; grid-template-columns: 1fr 1.3fr 0.8fr; gap: 16px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
 
 .svc-card {
   background: var(--bg-card) !important;

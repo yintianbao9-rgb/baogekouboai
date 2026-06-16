@@ -102,6 +102,39 @@ contextBridge.exposeInMainWorld('api', {
     }
   },
 
+  // ─── 用户/会员 ───
+  user: {
+    register: (email, password, username) =>
+      ipcRenderer.invoke('user:register', { email, password, username }),
+    login: (email, password) =>
+      ipcRenderer.invoke('user:login', { email, password }),
+    logout: () => ipcRenderer.invoke('user:logout'),
+    getProfile: () => ipcRenderer.invoke('user:get-profile'),
+    updateProfile: (data) => ipcRenderer.invoke('user:update-profile', data),
+    updatePassword: (data) => ipcRenderer.invoke('user:update-password', data),
+    activate: (code) => ipcRenderer.invoke('user:activate', { code }),
+    sendResetCode: (email) => ipcRenderer.invoke('user:send-reset-code', { email }),
+    resetPassword: (data) => ipcRenderer.invoke('user:reset-password', data),
+    verifyVip: () => ipcRenderer.invoke('user:verify-vip'),
+    getToken: () => ipcRenderer.invoke('user:get-token'),
+  },
+
+  // ─── 积分系统 ───
+  points: {
+    getBalance: () => ipcRenderer.invoke('points:get-balance'),
+    deduct: (feature, description, points) =>
+      ipcRenderer.invoke('points:deduct', { feature, description, points }),
+    recharge: (orderId, packageId, actualPrice) =>
+      ipcRenderer.invoke('points:recharge', { orderId, packageId, actualPrice }),
+    refund: (orderId) =>
+      ipcRenderer.invoke('points:refund', { orderId }),
+    getHistory: (limit, offset) =>
+      ipcRenderer.invoke('points:get-history', { limit, offset }),
+    getPackages: () => ipcRenderer.invoke('points:get-packages'),
+    getCostConfig: () => ipcRenderer.invoke('points:get-cost-config'),
+    checkEnough: (feature) => ipcRenderer.invoke('points:check-enough', { feature }),
+  },
+
   // ─── 配置 ───
   config: {
     get: (key) => ipcRenderer.invoke('config:get', key),
@@ -110,6 +143,14 @@ contextBridge.exposeInMainWorld('api', {
     delete: (key) => ipcRenderer.invoke('config:delete', key),
     getCategory: (cat) => ipcRenderer.invoke('config:get-category', cat),
     updateCategory: (cat, pairs) => ipcRenderer.invoke('config:update-category', cat, pairs)
+  },
+
+  // ─── 任务队列（数字人/视频生成任务） ───
+  queue: {
+    list: (userId, limit) => ipcRenderer.invoke('queue:list', { userId, limit }),
+    submit: (feature, params, primaryEngine, costPoints) =>
+      ipcRenderer.invoke('queue:submit', { feature, params, primaryEngine, costPoints }),
+    status: (taskId) => ipcRenderer.invoke('queue:status', { taskId })
   },
 
   // ─── 窗口 ───
@@ -137,6 +178,17 @@ contextBridge.exposeInMainWorld('api', {
     parse: (url) => ipcRenderer.invoke('video-parser:parse', url),
     parseAndExtract: (url) => ipcRenderer.invoke('video-parser:parse-and-extract', url),
     validateUrl: (url) => ipcRenderer.invoke('video-parser:validate-url', url)
+  },
+
+  // ─── 事件监听 ───
+  on: (channel, callback) => {
+    ipcRenderer.on(channel, (event, ...args) => callback(...args))
+  },
+
+  // ─── Shell（外部/系统集成） ───
+  shell: {
+    openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
+    showItemInFolder: (path) => ipcRenderer.invoke('shell:show-item-in-folder', path)
   },
 
   // ─── 事件监听 ───

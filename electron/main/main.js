@@ -84,8 +84,10 @@ function getPythonVenv() {
   return path.join(PYTHON_MODULES_DIR, 'venv')
 }
 
+let _pythonRestartCount = 0
+
 async function startPythonService() {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     if (pythonProcess) { resolve(true); return }
 
     // 检查端口是否已被占用（说明已有服务在运行）
@@ -99,22 +101,23 @@ async function startPythonService() {
     })
     tester.on('error', () => {
       // 端口空闲，启动新服务
-      _spawnPython(resolve)
+      _spawnPython(resolve, reject)
     })
   })
 }
 
-function _spawnPython(resolve) {
+function _spawnPython(resolve, reject) {
   const venvPython = path.join(getPythonVenv(), 'bin', 'python3')
   const serverPath = getPythonServerPath()
 
   if (!fs.existsSync(serverPath)) {
-    console.log('[Python] Server script not found at:', serverPath)
-    resolve(false)
+    console.error('[Python] Server script not found at:', serverPath)
+    reject(new Error('Server script not found'))
     return
   }
 
   const python = fs.existsSync(venvPython) ? venvPython : 'python3'
+  console.log('[Python] Starting with:', python, serverPath)
 
   try {
     pythonProcess = spawn(python, [serverPath, '--port', String(PYTHON_PORT)], {
@@ -122,39 +125,67 @@ function _spawnPython(resolve) {
     })
 
     let started = false
-    const onStdout = (data) => {
-      const msg = data.toString().trim()
-      if (!started && msg.includes('Uvicorn running')) {
-        started = true; pythonReady = true; resolve(true)
-      }
-    }
-    const onStderr = (data) => {
-      const msg = data.toString().trim()
-      if (!started && msg.includes('Uvicorn running')) {
-        started = true; pythonReady = true; resolve(true)
-      }
+    const checkReady = () => {
+      if (started) return
+      // 轮询检查端口是否已监听（比字符串匹配更可靠）
+      const tester = require('net').createConnection(PYTHON_PORT, '127.0.0.1')
+      tester.on('connect', () => {
+        tester.end()
+        started = true
+        pythonReady = true
+        console.log('[Python] Service ready on port', PYTHON_PORT)
+        resolve(true)
+      })
+      tester.on('error', () => {
+        setTimeout(checkReady, 500)
+      })
     }
 
-    pythonProcess.stdout.on('data', onStdout)
-    pythonProcess.stderr.on('data', onStderr)
-    pythonProcess.stdout.on('error', () => {})
-    pythonProcess.stderr.on('error', () => {})
-
-    pythonProcess.on('close', (code) => {
-      pythonProcess.stdout.removeListener('data', onStdout)
-      pythonProcess.stderr.removeListener('data', onStderr)
+    pythonProcess.stdout.on('data', (data) => {
+      process.stdout.write('[Python] ' + data)
+      if (!started && data.toString().includes('Uvicorn running')) {
+        started = true; pythonReady = true; resolve(true)
+      }
+    })
+    pythonProcess.stderr.on('data', (data) => {
+      process.stderr.write('[Python] ' + data)
+    })
+    pythonProcess.on('error', (err) => {
+      console.error('[Python] Process error:', err.message)
       pythonProcess = null
       pythonReady = false
-      // 仅异常退出时重试
+      reject(err)
+    })
+    pythonProcess.on('close', (code) => {
+      pythonProcess = null
+      pythonReady = false
+      console.log('[Python] Process exited with code', code)
+      // 非正常退出时重试（最多 3 次）
       if (code !== 0 && code !== null) {
-        setTimeout(() => startPythonService(), 5000)
+        _pythonRestartCount = (_pythonRestartCount || 0) + 1
+        if (_pythonRestartCount <= 3) {
+          console.log(`[Python] Restarting in 5s... (attempt ${_pythonRestartCount}/3)`)
+          setTimeout(() => startPythonService().catch(() => {}), 5000)
+        } else {
+          console.error('[Python] Max restart attempts reached. Please check logs.')
+        }
       }
     })
 
-    setTimeout(() => { pythonReady = true; resolve(true) }, 8000)
+    // 启动后立即开始轮询端口
+    setTimeout(checkReady, 1000)
+    // 最多等 30 秒
+    setTimeout(() => {
+      if (!started) {
+        started = true
+        pythonReady = true
+        console.warn('[Python] Port check timed out, assuming ready')
+        resolve(true)
+      }
+    }, 30000)
   } catch (err) {
     console.error('[Python] Failed to start:', err.message)
-    resolve(false)
+    reject(err)
   }
 }
 
@@ -169,7 +200,10 @@ async function callPythonModule(moduleName, functionName, params = {}) {
     const axios = require('axios')
     const res = await axios.post(`http://127.0.0.1:${PYTHON_PORT}/call`, {
       moduleName, functionName, params
-    }, { timeout: 600000 }) // 10 分钟超时
+    }, {
+      timeout: 600000, // 10 分钟超时
+      headers: { 'Content-Type': 'application/json' }
+    })
     return { success: true, data: res.data }
   } catch (err) {
     return { success: false, error: err.message }
@@ -255,6 +289,26 @@ function registerAllIpc() {
   registerIpc('file:get-temp-dir', () => path.join(USER_DATA, 'temp'))
   registerIpc('file:open-external', async (url) => shell.openExternal(url))
   registerIpc('file:open-path', async (p) => shell.openPath(p))
+  registerIpc('shell:open-external', async (url) => shell.openExternal(url))
+  registerIpc('shell:show-item-in-folder', async (p) => shell.showItemInFolder(p))
+
+  registerIpc('queue:list', async (data) => {
+    const r = await callModule('apiQueueModule', 'list_jobs', { user_id: data.userId, limit: data.limit || 50 })
+    return r
+  })
+  registerIpc('queue:status', async (data) => {
+    const r = await callModule('apiQueueModule', 'get_job', { task_id: data.taskId })
+    return r
+  })
+  registerIpc('queue:submit', async (data) => {
+    const r = await callModule('apiQueueModule', 'submit_job', {
+      feature: data.feature,
+      params: data.params,
+      primary_engine: data.primaryEngine,
+      cost_points: data.costPoints,
+    })
+    return r
+  })
 
   // ─── 数据库 ───
   registerIpc('db:init', async (model) => { return true })
@@ -361,7 +415,10 @@ function registerAllIpc() {
       })
       const d = JSON.parse(result)
       const text = d?.data?.text || d?.text || d?.data?.title || d?.title || ''
-      if (text) return { success: true, data: { extracted_text: text, description: text, platform: 'douyin', title: text.slice(0,50) } }
+      const videoUrl = d?.data?.video_url || d?.video_url || ''
+      if (text || videoUrl) {
+        return { success: true, data: { video_url: videoUrl, description: text, platform: 'douyin', title: text.slice(0,50) } }
+      }
     } catch(e) { console.log('[Parser] copypilot net err:', e.message) }
     // 回退 Python
     return callPythonModule('videoParserModule', 'parse', { share_url: url })
@@ -394,13 +451,126 @@ function registerAllIpc() {
     return result.success ? result.data : `[LLM] ${result.error || '未知错误'}`
   })
   registerIpc('llm:send-stream-message', async (message, options) => {
+    // 流式调用（当前后端为同步回退，完整响应后分批发送）
     const result = await callPythonModule('llmModule', 'sendMessage', { prompt: message })
     if (result.success && mainWindow) {
-      mainWindow.webContents.send('llm:stream-chunk', result.data)
+      const text = result.data || ''
+      // 模拟流式：每 10 个字符发一次 chunk
+      const chunkSize = 10
+      for (let i = 0; i < text.length; i += chunkSize) {
+        mainWindow.webContents.send('llm:stream-chunk', text.slice(i, i + chunkSize))
+      }
       mainWindow.webContents.send('llm:stream-complete', '')
     }
     return true
   })
+  // ─── 用户/会员 ─────────────────────────────────────
+  registerIpc('user:register', async ({ email, password, username }) => {
+    const r = await callPythonModule('userModule', 'register', { email, password, username })
+    // 注册成功，送新用户积分奖励
+    if (r.success && r.data?.success) {
+      try {
+        const bonus = await callPythonModule('pointsModule', 'add_bonus_points', {
+          user_id: r.data.user.id, points: 100, reason: '新用户注册奖励'
+        })
+        logger.info('[user] New user bonus sent:', bonus)
+      } catch (e) {
+        logger.error('[user] Bonus failed:', e.message)
+      }
+    }
+    if (r.success && r.data.success) {
+      // 保存 token 到 config
+      db.prepare('INSERT OR REPLACE INTO config (key, value, category) VALUES (?, ?, ?)').run('auth_token', r.data.token, 'user')
+      db.prepare('INSERT OR REPLACE INTO config (key, value, category) VALUES (?, ?, ?)').run('user_id', r.data.user.id, 'user')
+    }
+    return r
+  })
+  registerIpc('user:login', async ({ email, password }) => {
+    const r = await callPythonModule('userModule', 'login', { email, password })
+    // 确保积分账户存在
+    if (r.success && r.data?.success) {
+      try {
+        await callPythonModule('pointsModule', 'get_balance', { user_id: r.data.user.id })
+      } catch (e) { logger.error('[login] Points init failed:', e.message) }
+    }
+    if (r.success && r.data.success) {
+      db.prepare('INSERT OR REPLACE INTO config (key, value, category) VALUES (?, ?, ?)').run('auth_token', r.data.token, 'user')
+      db.prepare('INSERT OR REPLACE INTO config (key, value, category) VALUES (?, ?, ?)').run('user_id', r.data.user.id, 'user')
+    }
+    return r
+  })
+  registerIpc('user:logout', async () => {
+    db.prepare('DELETE FROM config WHERE key IN (?, ?)').run('auth_token', 'user_id')
+    return { success: true }
+  })
+  registerIpc('user:get-profile', async () => {
+    const token = db.prepare("SELECT value FROM config WHERE key='auth_token'").get()?.value
+    if (!token) return { success: false, error: '未登录' }
+    return callPythonModule('userModule', 'get_profile', { token })
+  })
+  registerIpc('user:update-profile', async ({ username }) => {
+    const token = db.prepare("SELECT value FROM config WHERE key='auth_token'").get()?.value
+    if (!token) return { success: false, error: '未登录' }
+    return callPythonModule('userModule', 'update_profile', { token, username })
+  })
+  registerIpc('user:update-password', async ({ currentPassword, newPassword }) => {
+    const token = db.prepare("SELECT value FROM config WHERE key='auth_token'").get()?.value
+    if (!token) return { success: false, error: '未登录' }
+    return callPythonModule('userModule', 'update_password', { token, currentPassword, newPassword })
+  })
+  registerIpc('user:activate', async ({ code }) => {
+    const token = db.prepare("SELECT value FROM config WHERE key='auth_token'").get()?.value
+    return callPythonModule('userModule', 'activate', { code, token: token || '' })
+  })
+  registerIpc('user:send-reset-code', async ({ email }) => {
+    return callPythonModule('userModule', 'send_reset_code', { email })
+  })
+  registerIpc('user:reset-password', async ({ email, code, newPassword }) => {
+    return callPythonModule('userModule', 'reset_password', { email, code, newPassword })
+  })
+  registerIpc('user:verify-vip', async () => {
+    const token = db.prepare("SELECT value FROM config WHERE key='auth_token'").get()?.value
+    if (!token) return { is_vip: false, reason: 'not_logged_in' }
+    return callPythonModule('userModule', 'verify_vip', { token })
+  })
+  registerIpc('user:get-token', async () => {
+    const token = db.prepare("SELECT value FROM config WHERE key='auth_token'").get()?.value
+    return token || null
+  })
+
+  // ─── 积分系统 ───────────────────────────────────────
+  registerIpc('points:get-balance', async () => {
+    return callPythonModule('pointsModule', 'get_balance', {})
+  })
+  registerIpc('points:deduct', async ({ feature, description, points }) => {
+    return callPythonModule('pointsModule', 'deduct_points', {
+      feature: feature || '', description: description || '', points: points || null
+    })
+  })
+  registerIpc('points:recharge', async ({ orderId, packageId, actualPrice }) => {
+    return callPythonModule('pointsModule', 'recharge', {
+      order_id: orderId, package_id: packageId, actual_price: actualPrice
+    })
+  })
+  registerIpc('points:refund', async ({ orderId }) => {
+    return callPythonModule('pointsModule', 'refund_points', { order_id: orderId })
+  })
+  registerIpc('points:get-history', async ({ limit, offset }) => {
+    return callPythonModule('pointsModule', 'get_history', {
+      limit: limit || 50, offset: offset || 0
+    })
+  })
+  registerIpc('points:get-packages', async () => {
+    return callPythonModule('pointsModule', 'get_packages', {})
+  })
+  registerIpc('points:get-cost-config', async () => {
+    return callPythonModule('pointsModule', 'get_cost_config', {})
+  })
+  registerIpc('points:check-enough', async ({ feature }) => {
+    return callPythonModule('pointsModule', 'check_enough', { feature })
+  })
+
+  // ─── LLM ───────────────────────────────────────────
   registerIpc('llm:update-config', async (cfg) => {
     const stmt = db.prepare('INSERT OR REPLACE INTO config (key, value, category) VALUES (?, ?, ?)')
     stmt.run('llm_base_url', cfg.baseUrl, 'llm')

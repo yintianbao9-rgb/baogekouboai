@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  longcat-smoke:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: longcat-avatar:1.5
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - WORK_DIR=/app/LongCat-Video
+    volumes:
+      - /root/.cache/huggingface:/root/.cache/huggingface
+      - /root/.cache/modelscope:/root/.cache/modelscope
+      - ./input:/app/LongCat-Video/input
+      - ./output:/app/LongCat-Video/output
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command: bash -c "bash smoke-test.sh"

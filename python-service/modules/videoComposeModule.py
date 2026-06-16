@@ -1,7 +1,32 @@
 """
-视频合成 - 每条字幕独立小图 + FFmpeg 按时显示
+视频合成 - 每条字幕独立 PNG + FFmpeg overlay 按时显示
+
+⚠️ FFmpeg filter_complex 索引说明：
+  inputs 列表中的 -i 参数按顺序分配 [0:v], [1:a], [2:v], ... 等标签。
+  本模块采用显式索引追踪，避免因动态插入 inputs 导致标签混乱。
 """
-import subprocess, os, json, textwrap
+import os
+import json
+import subprocess
+import textwrap
+import logging
+
+logger = logging.getLogger("videoComposeModule")
+
+from PIL import Image, ImageDraw, ImageFont
+
+
+def _get_font(size):
+    for path in [
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/Supplemental/Songti.ttc",
+    ]:
+        try:
+            return ImageFont.truetype(path, size=size)
+        except Exception:
+            pass
+    return ImageFont.load_default()
 
 
 def compose(config: dict):
@@ -12,6 +37,11 @@ def compose(config: dict):
     output = config.get("outputFile", "/tmp/compose_output.mp4")
     bgm = config.get("bgmFile")
     video = config.get("videoFile")
+    bg_video = config.get("bgVideoFile", "")
+    bg_blur = config.get("bgBlur", False)
+    bg_blur_strength = config.get("bgBlurStrength", 8)
+    voice_vol = config.get("voiceVol", 1.0)
+    bgm_vol = config.get("bgmVol", 0.3)
     subtitles = config.get("subtitles", [])
     title_h1 = config.get("titleH1", "")
     title_h2 = config.get("titleH2", "")
@@ -19,114 +49,132 @@ def compose(config: dict):
     if not audio or not os.path.exists(audio):
         raise ValueError("audioFile 不能为空")
 
-    probe = json.loads(subprocess.run(
-        ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", audio],
-        capture_output=True, text=True).stdout)
+    probe = json.loads(
+        subprocess.run(
+            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", audio],
+            capture_output=True, text=True,
+        ).stdout
+    )
     duration = float(probe["format"]["duration"])
 
-    out_dir = os.path.dirname(output)
+    out_dir = os.path.dirname(output) or "/tmp"
     os.makedirs(out_dir, exist_ok=True)
 
-    from PIL import Image, ImageDraw, ImageFont
     title_font = _get_font(76)
     sub_font = _get_font(48)
 
-    # 标题背景层
-    title_img = Image.new('RGBA', (w, h), (0,0,0,0))
-    d = ImageDraw.Draw(title_img)
-    if title_h1:
-        d.text((60, 80), title_h1, fill=(255,200,50,255), font=title_font)
-    if title_h2:
-        d.text((60, 180), title_h2, fill=(255,255,255,180), font=sub_font)
-    title_path = os.path.join(out_dir, "title_bg.png")
-    title_img.save(title_path)
+    # ─── 逐字构建 filter graph，用显式索引追踪 ──────────
+    inputs = []          # ['-i', path1, '-i', path2, ...]
+    filter_parts = []     # 单独的 filter 字符串
+    last_video = None    # 跟踪最后输出标签，如 '[vN]'
 
-    # FFmpeg inputs
-    inputs = []
-    if video and os.path.exists(video):
-        inputs += ["-i", video]
+    # 索引计数器：每次 append 一个 -i，计数器 +1
+    # 第 N 个 -i 对应输入流 [N:v] 或 [N:a]
+
+    def add_input(path):
+        inputs.extend(["-i", path])
+        return len(inputs) // 2 - 1  # 返回这个输入的索引
+
+    # 背景层
+    if bg_video and os.path.exists(bg_video):
+        bg_idx = add_input(bg_video)
+        if bg_blur:
+            filter_parts.append(
+                f"[{bg_idx}:v]boxblur={bg_blur_strength}:1,"
+                f"scale={w}:{h}:force_original_aspect_ratio=crop,setsar=1[bg]"
+            )
+        else:
+            filter_parts.append(
+                f"[{bg_idx}:v]scale={w}:{h}:force_original_aspect_ratio=crop,setsar=1[bg]"
+            )
+        last_video = "[bg]"
+        title_idx = add_input(_make_title_img(out_dir, w, h, title_h1, title_h2, title_font))
+    elif video and os.path.exists(video):
+        video_idx = add_input(video)
+        filter_parts.append(
+            f"[{video_idx}:v]scale={w}:{h}:force_original_aspect_ratio=crop,setsar=1[bg]"
+        )
+        last_video = "[bg]"
+        title_idx = add_input(_make_title_img(out_dir, w, h, title_h1, title_h2, title_font))
     else:
-        inputs += ["-f", "lavfi", "-i",
-                   f"color=c=#0a0a0a:s={w}x{h}:d={duration+1}:r={fps}"]
-    inputs += ["-i", title_path]
+        inputs.extend(["-f", "lavfi", "-i", f"color=c=#0a0a0a:s={w}x{h}:d={duration+1}:r={fps}"])
+        last_video = "[0:v]"
+        title_idx = add_input(_make_title_img(out_dir, w, h, title_h1, title_h2, title_font))
 
-    filters = [f"[0:v][1:v]overlay=0:0[v0]"]
-    last_v = "v0"
-    next_idx = 2
+    # 标题叠加
+    filter_parts.append(f"{last_video}[{title_idx}:v]overlay=0:0[v0]")
+    last_video = "[v0]"
 
-    # 每条字幕：只渲染文字区域小图
-    sub_w = w - 100  # 字幕宽度
+    # 字幕层
+    sub_w = w - 100
     for i, sub in enumerate(subtitles):
         text = sub.get("text", "").strip()
-        if not text: continue
+        if not text:
+            continue
         st = sub.get("start", 0)
         ed = sub.get("end", duration)
-
-        lines = textwrap.wrap(text, width=24)
+        lines = textwrap.wrap(text, width=24)[:3]
         line_h = 56
-        text_h = len(lines[:3]) * line_h + 10
-        text_w = sub_w
-
-        # 小图：仅字幕文字区域
-        sub_img = Image.new('RGBA', (text_w, text_h), (0,0,0,0))
+        text_h = len(lines) * line_h + 10
+        sub_img = Image.new("RGBA", (sub_w, text_h), (0, 0, 0, 0))
         sd = ImageDraw.Draw(sub_img)
-        for j, line in enumerate(lines[:3]):
-            sd.text((0, j*line_h), line, fill=(255,255,255,255), font=sub_font)
-
+        for j, line in enumerate(lines):
+            sd.text((0, j * line_h), line, fill=(255, 255, 255, 255), font=sub_font)
         sub_path = os.path.join(out_dir, f"s{i:03d}.png")
         sub_img.save(sub_path)
-        inputs += ["-i", sub_path]
 
-        # 字幕放在底部居中
-        x_pos = (w - text_w) // 2
+        sub_idx = add_input(sub_path)
+        x_pos = (w - sub_w) // 2
         y_pos = 1500
-
-        filters.append(
-            f"[{last_v}][{next_idx}:v]"
-            f"overlay={x_pos}:{y_pos}:enable='between(t,{st},{ed})'"
-            f"[v_sub{i}]"
+        filter_parts.append(
+            f"{last_video}[{sub_idx}:v]"
+            f"overlay={x_pos}:{y_pos}:enable='between(t,{st},{ed})'[v{i}]"
         )
-        last_v = f"v_sub{i}"
-        next_idx += 1
+        last_video = f"[v{i}]"
 
-    filters.append(f"[{last_v}]format=yuv420p[outv]")
+    filter_parts.append(f"{last_video}format=yuv420p[outv]")
 
     # 音频
-    inputs += ["-i", audio]
-    aidx = next_idx
+    audio_idx = add_input(audio)
     if bgm and os.path.exists(bgm):
-        inputs += ["-i", bgm]
-        bidx = aidx + 1
-        filters.append(f"[{bidx}:a]aloop=loop=-1:size=2e+09,volume=0.35[bgma]")
-        filters.append(f"[bgma][{aidx}:a]amix=inputs=2:duration=first[outa]")
+        bgm_idx = add_input(bgm)
+        filter_parts.append(f"[{bgm_idx}:a]aloop=loop=-1:size=2e+09,volume={bgm_vol}[bgma]")
+        filter_parts.append(f"[bgma][{audio_idx}:a]amix=inputs=2:duration=first[outa]")
     else:
-        filters.append(f"[{aidx}:a]volume=1.0[outa]")
+        filter_parts.append(f"[{audio_idx}:a]volume={voice_vol}[outa]")
 
     cmd = [
-        "ffmpeg", *inputs,
-        "-filter_complex", ";".join(filters),
+        "ffmpeg", "-y",
+        *inputs,
+        "-filter_complex", ";".join(filter_parts),
         "-map", "[outv]", "-map", "[outa]",
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23",
         "-c:a", "aac", "-b:a", "128k",
-        "-shortest", output, "-y"
+        "-shortest", output,
     ]
-
+    logger.info(f"[compose] 输出: {output}")
     subprocess.run(cmd, capture_output=True, check=True)
 
-    # 清理
+    # 清理临时字幕 PNG
     for f in os.listdir(out_dir):
         if f.startswith("s") and f.endswith(".png"):
-            try: os.remove(os.path.join(out_dir, f))
-            except: pass
+            try:
+                os.remove(os.path.join(out_dir, f))
+            except Exception:
+                pass
 
     return {"outputFile": output, "duration": duration, "size": os.path.getsize(output)}
 
 
-def _get_font(size):
-    from PIL import ImageFont
-    for f in ['/System/Library/Fonts/STHeiti Medium.ttc',
-              '/System/Library/Fonts/Hiragino Sans GB.ttc',
-              '/System/Library/Fonts/Supplemental/Songti.ttc']:
-        try: return ImageFont.truetype(f, size=size)
-        except: pass
-    return ImageFont.load_default()
+def _make_title_img(out_dir, w, h, title_h1, title_h2, font):
+    """生成标题背景图"""
+    title_img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(title_img)
+    if title_h1:
+        d.text((60, 80), title_h1, fill=(255, 200, 50, 255), font=font)
+    if title_h2:
+        sub_font = _get_font(48)
+        d.text((60, 180), title_h2, fill=(255, 255, 255, 180), font=sub_font)
+    path = os.path.join(out_dir, "title_bg.png")
+    title_img.save(path)
+    return path
