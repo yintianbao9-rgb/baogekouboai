@@ -262,7 +262,8 @@
           </a-button>
 
           <div class="human-preview">
-            <component :is="visualPreviewIcon" />
+            <video v-if="avatarVideo" :src="mediaSrc(avatarVideo)" controls />
+            <component v-else :is="visualPreviewIcon" />
             <strong>{{ visualPreviewTitle }}</strong>
             <span>{{ visualPreviewDesc }}</span>
           </div>
@@ -338,9 +339,18 @@
 
               <div class="action-row bottom-actions">
                 <a-button @click="autoGenerateSubtitles"><EditOutlined /> 编辑字幕</a-button>
-                <a-button type="primary" class="primary-gradient" :loading="composing" @click="composeVideo">
+                <a-button
+                  type="primary"
+                  class="primary-gradient"
+                  :loading="composing"
+                  :disabled="composeBlocked"
+                  @click="composeVideo"
+                >
                   <PlayCircleOutlined /> 预览视频
                 </a-button>
+              </div>
+              <div v-if="composeBlocked" class="compose-blocked-tip">
+                请先在第 4 步生成数字人视频，再进行合成。
               </div>
             </div>
 
@@ -400,6 +410,8 @@
               <div>
                 <label class="field-label">本地任务</label>
                 <a-input :value="workflow.avatar_task_id || '尚未提交'" readonly />
+                <label class="field-label">Provider 任务</label>
+                <a-input :value="workflow.avatar_provider_job_id || '尚未生成'" readonly />
               </div>
             </div>
 
@@ -418,7 +430,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, defineComponent, h, nextTick, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, defineComponent, h, nextTick, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import voicesManifest from '../../resources/voices/manifest.json'
@@ -445,17 +457,17 @@ import {
   UserOutlined,
   VideoCameraOutlined
 } from '@ant-design/icons-vue'
-import { call, queueSubmit, queueStatus, BackendError } from '../services/backendClient.js'
+import { call, queueSubmit, queueStatus } from '../services/backendClient.js'
 import {
   STATES, getInitialState, transition,
-  saveWorkflow, loadWorkflow, clearWorkflow,
+  saveWorkflow, loadWorkflow,
   hasActiveAvatarTask, resumePlan, runPipeline,
 } from '../services/workflowState.js'
 
 const router = useRouter()
 
 // R1: 环境变量 VITE_FAKE_E2E=1 开启测试模式(见任务书 §7.1)
-const isFakeE2E = !!import.meta.env.VITE_FAKE_E2E
+const isFakeE2E = import.meta.env.VITE_FAKE_E2E === '1'
 
 const ModuleHeader = defineComponent({
   props: {
@@ -569,6 +581,7 @@ const heygenConfigured = ref(false)
 const heygenKeyMasked = ref('')
 const heygenSubmitting = ref(false)
 const heygenLastTaskId = ref('')
+const avatarProviderJobId = ref(workflow.value.avatar_provider_job_id || '')
 
 const subtitleEnabled = ref(true)
 const subtitleMode = ref('filter')
@@ -653,6 +666,7 @@ const videoSourceLabel = computed(() => {
 const selectedBackground = computed(() =>
   backgroundList.value.find(item => item.id === backgroundId.value) || null
 )
+const composeBlocked = computed(() => visualMode.value === 'heygen' && !avatarVideo.value)
 
 onMounted(async () => {
   // R1-D: 恢复已持久化的 workflow state
@@ -665,6 +679,10 @@ onMounted(async () => {
     loadRecentDraft(),
     refreshHeygenProfiles(),
   ])
+})
+
+onUnmounted(() => {
+  if (pollTimer) clearInterval(pollTimer)
 })
 
 async function loadBuiltInResources() {
@@ -1040,6 +1058,7 @@ ${base}
     scriptText.value = resultText
     syncWorkflow({
       state: STATES.SCRIPT_READY,
+      source_text: base,
       script_text: resultText,
     })
     message.success(isFakeE2E ? 'Fake 改写完成' : '文案改写完成')
@@ -1266,10 +1285,11 @@ function setHeygenMode() {
 
 async function refreshHeygenProfiles() {
   try {
-    const status = await call('heygenProviderModule', 'get_status', {})
+    const providerModule = isFakeE2E ? 'fakeHeygenModule' : 'heygenProviderModule'
+    const status = await call(providerModule, 'get_status', {})
     heygenConfigured.value = !!status.configured
     heygenKeyMasked.value = status.api_key_masked || ''
-    const list = await call('heygenProviderModule', 'list_avatar_profiles', {})
+    const list = await call(providerModule, 'list_avatar_profiles', {})
     const profiles = list?.profiles || []
     heygenProfiles.value = profiles
     if (!heygenProfileId.value && profiles.length) {
@@ -1300,6 +1320,10 @@ async function submitHeygenFromStep4() {
     message.warning('请先选一个 HeyGen 数字人(或去数字人页配置)')
     return
   }
+  if (isFakeE2E && !ttsAudio.value) {
+    message.warning('请先完成第 3 步声音生成，Fake 数字人必须使用该音频。')
+    return
+  }
   if (submittingAvatar.value) return
   submittingAvatar.value = true
   humanGenerating.value = true
@@ -1312,6 +1336,7 @@ async function submitHeygenFromStep4() {
     } catch {}
     if (hasActiveAvatarTask(workflow.value, activeIds)) {
       message.warning(`已有活动数字人任务 ${workflow.value.avatar_task_id}，请等待完成`)
+      humanGenerating.value = false
       return
     }
 
@@ -1332,14 +1357,13 @@ async function submitHeygenFromStep4() {
       engine,
       isFakeE2E ? 0 : 0,  // R1: Fake 不扣分
     )
-    if (!submit?.success) {
-      throw new BackendError(submit?.error || '提交失败')
-    }
     const taskId = submit.task_id
+    if (!taskId) throw new Error('提交失败：返回里没有 task_id')
     heygenLastTaskId.value = taskId
     syncWorkflow({
-      state: STATES.AVATAR_QUEUED,
+      state: transitionOr(workflow.value.state, 'AVATAR_SUBMIT', STATES.AVATAR_QUEUED),
       avatar_task_id: taskId,
+      avatar_provider_job_id: '',
       avatar_video_path: '',
     })
     message.success(`数字人任务已提交：${taskId}`)
@@ -1348,35 +1372,47 @@ async function submitHeygenFromStep4() {
   } catch (e) {
     syncWorkflow({ state: STATES.FAILED, last_error: String(e.message || e) })
     message.error('提交失败: ' + (e.message || '未知'))
+    humanGenerating.value = false
   } finally {
     submittingAvatar.value = false
-    humanGenerating.value = false
   }
 }
 
 function startAvatarPolling(taskId) {
   if (pollTimer) clearInterval(pollTimer)
-  syncWorkflow({ state: STATES.AVATAR_QUEUED })
+  humanGenerating.value = true
+  if (![STATES.AVATAR_QUEUED, STATES.AVATAR_GENERATING].includes(workflow.value.state)) {
+    syncWorkflow({ state: STATES.AVATAR_QUEUED })
+  }
   pollTimer = setInterval(async () => {
     try {
       const job = await queueStatus(taskId)
+      if (!job?.status) throw new Error('队列状态返回为空')
       if (job.status === 'running') {
-        syncWorkflow({ state: STATES.AVATAR_GENERATING })
+        syncWorkflow({
+          state: transitionOr(workflow.value.state, 'POLL_RUNNING', STATES.AVATAR_GENERATING),
+        })
       } else if (job.status === 'succeeded') {
         clearInterval(pollTimer); pollTimer = null
         const result = job.result || {}
         avatarVideo.value = result.output_file || result.outputFile || ''
+        if (!avatarVideo.value) throw new Error('数字人任务成功但没有返回视频路径')
+        avatarProviderJobId.value = result.provider_job_id || ''
         heygenLastTaskId.value = taskId
         syncWorkflow({
-          state: STATES.AVATAR_READY,
+          state: transitionOr(workflow.value.state, 'AVATAR_DONE', STATES.AVATAR_READY),
           avatar_task_id: taskId,
+          avatar_provider_job_id: avatarProviderJobId.value,
           avatar_video_path: avatarVideo.value,
           last_error: '',
         })
+        humanGenerating.value = false
         message.success(`数字人视频已生成: ${avatarVideo.value}`)
-        message.info(`provider_job_id: ${result.provider_job_id || 'n/a'}`)
+        message.info(`provider_job_id: ${avatarProviderJobId.value || 'n/a'}`)
+        if (mode.value === 'auto') await runAutoPipeline()
       } else if (job.status === 'failed') {
         clearInterval(pollTimer); pollTimer = null
+        humanGenerating.value = false
         syncWorkflow({ state: STATES.FAILED, last_error: job.error || '数字人生成失败' })
         message.error('数字人失败: ' + (job.error || ''))
       }
@@ -1386,8 +1422,23 @@ function startAvatarPolling(taskId) {
   }, 1000)
 }
 
+function transitionOr(currentState, action, fallbackState) {
+  try {
+    return transition(currentState, action)
+  } catch {
+    return fallbackState
+  }
+}
+
 // 页面挂载时:如果已有活动 task,继续轮询同一个 task(防重复提交)
 async function resumeFromStorage() {
+  sourceText.value = workflow.value.source_text || sourceText.value
+  scriptText.value = workflow.value.script_text || scriptText.value
+  ttsAudio.value = workflow.value.audio_path || ttsAudio.value
+  ttsDuration.value = workflow.value.audio_duration || ttsDuration.value
+  avatarVideo.value = workflow.value.avatar_video_path || avatarVideo.value
+  avatarProviderJobId.value = workflow.value.avatar_provider_job_id || avatarProviderJobId.value
+  finalVideo.value = workflow.value.final_video_path || finalVideo.value
   const plan = resumePlan(workflow.value)
   if (plan.action === 'resume_poll' && plan.task_id) {
     message.info(`检测到未完成任务 ${plan.task_id}，继续轮询...`)
@@ -1413,7 +1464,7 @@ async function resumeFromStorage() {
 
 async function handleVisualAction() {
   if (visualMode.value === 'heygen') {
-    if (!heygenConfigured.value) {
+    if (!isFakeE2E && !heygenConfigured.value) {
       goDigitalHuman()
       return
     }
@@ -1451,13 +1502,10 @@ function openVideo() {
   message.info(`视频已生成：${finalVideo.value}`, 8)
 }
 
-function publishVideo() {
-  // R1-D: 假发布按钮已删除 - 只显示"发布能力待接入"
-  message.warning('多平台发布能力待接入')
-}
-
 // R1-E / R1-D: 自动模式真实执行状态机
+const autoRunning = ref(false)
 async function runAutoPipeline() {
+  if (autoRunning.value) return
   // 自动模式前先做前置检查
   if (!sourceText.value || !sourceText.value.trim()) {
     message.warning('自动模式需要原文案,请先在第 1 步粘贴链接或输入文案')
@@ -1487,42 +1535,64 @@ async function runAutoPipeline() {
     steps: {
       parse: async (s) => {
         // 在第 1 步已经有 sourceText,只需要推进状态
-        return { state: STATES.TRANSCRIPT_READY, source_text: sourceText.value }
+        const baseState = s.state === STATES.FAILED
+          ? transition(STATES.FAILED, 'RETRY')
+          : s.state
+        return {
+          state: transition(baseState, 'PARSE_OK'),
+          source_text: sourceText.value,
+        }
       },
       rewrite: async (s) => {
         await rewriteScript()
-        return { state: STATES.SCRIPT_READY, script_text: scriptText.value }
+        if (!scriptText.value.trim()) throw new Error('改写没有产出文案')
+        return {
+          state: transition(STATES.TRANSCRIPT_READY, 'REWRITE_OK'),
+          script_text: scriptText.value,
+        }
       },
       tts: async (s) => {
         await runTTS()
+        if (!ttsAudio.value) throw new Error('声音生成没有产出音频')
         return {
-          state: STATES.AUDIO_READY,
+          state: transition(STATES.SCRIPT_READY, 'TTS_OK'),
           audio_path: ttsAudio.value,
           audio_duration: ttsDuration.value,
         }
       },
       submitAvatar: async (s) => {
         await submitHeygenFromStep4()
-        return { state: STATES.AVATAR_QUEUED, avatar_task_id: heygenLastTaskId.value }
+        if (!heygenLastTaskId.value) throw new Error('数字人提交没有返回 task_id')
+        return {
+          state: transition(STATES.AUDIO_READY, 'AVATAR_SUBMIT'),
+          avatar_task_id: heygenLastTaskId.value,
+        }
       },
       compose: async (s) => {
         await composeVideo()
-        return { state: STATES.VIDEO_READY, final_video_path: finalVideo.value }
+        if (!finalVideo.value) throw new Error('合成没有产出最终视频')
+        return {
+          state: transition(STATES.AVATAR_READY, 'COMPOSE_OK'),
+          final_video_path: finalVideo.value,
+        }
       },
       export: async (s) => {
         // 第 7 步:成片交付只是导出,不再有 publish
-        return { state: STATES.EXPORTED }
+        return { state: transition(STATES.VIDEO_READY, 'EXPORT_OK') }
       },
     },
     onUpdate: (s) => {
       workflow.value = { ...workflow.value, ...s }
     },
   }
+  autoRunning.value = true
   try {
     await runPipeline(workflow.value, ctx)
   } catch (e) {
     // runPipeline 已经把状态写到 FAILED
     message.error('自动流程中断: ' + (e.message || '未知错误'))
+  } finally {
+    autoRunning.value = false
   }
 }
 
@@ -1928,6 +1998,20 @@ function goDigitalHuman() { router.push('/digital-human') }
 
 .human-preview {
   min-height: 170px;
+}
+
+.human-preview video {
+  width: 100%;
+  height: 280px;
+  object-fit: contain;
+  background: #05070b;
+  border-radius: 6px;
+}
+
+.compose-blocked-tip {
+  margin-top: 8px;
+  color: #f59e0b;
+  font-size: 12px;
 }
 
 .visual-mode-grid {

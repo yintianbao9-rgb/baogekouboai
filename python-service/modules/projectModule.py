@@ -53,12 +53,16 @@ def _db() -> sqlite3.Connection:
 
 # 测试可调用：清掉路径缓存，重新读环境变量
 def reset_db_path():
-    global PROJECT_DB, APP_DATA_DIR
+    global PROJECT_DB, APP_DATA_DIR, PROJECTS_DIR, ASSETS_DIR, CACHE_DIR, LOGS_DIR
     APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
     PROJECT_DB = os.environ.get(
         "QINGYU_PROJECT_DB",
         os.path.join(APP_DATA_DIR, "projects.db"),
     )
+    PROJECTS_DIR = os.path.join(APP_DATA_DIR, "projects")
+    ASSETS_DIR = os.path.join(APP_DATA_DIR, "assets")
+    CACHE_DIR = os.path.join(APP_DATA_DIR, "cache")
+    LOGS_DIR = os.path.join(APP_DATA_DIR, "logs")
 
 
 # ─── 初始化(7 张表) ─────────────────────────────

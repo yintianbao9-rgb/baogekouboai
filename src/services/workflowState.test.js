@@ -37,7 +37,7 @@ describe('STATES 与初始状态', () => {
     for (const k of [
       'state', 'project_id', 'source_text', 'script_text',
       'audio_path', 'audio_duration', 'avatar_task_id',
-      'avatar_video_path', 'final_video_path', 'last_error',
+      'avatar_provider_job_id', 'avatar_video_path', 'final_video_path', 'last_error',
       'updated_at',
     ]) {
       expect(k in s).toBe(true)
@@ -101,10 +101,12 @@ describe('saveWorkflow / loadWorkflow', () => {
     const s = getInitialState()
     s.script_text = '保存测试文案'
     s.avatar_task_id = 'job_xyz'
+    s.avatar_provider_job_id = 'provider_xyz'
     saveWorkflow(s)
     const loaded = loadWorkflow()
     expect(loaded.script_text).toBe('保存测试文案')
     expect(loaded.avatar_task_id).toBe('job_xyz')
+    expect(loaded.avatar_provider_job_id).toBe('provider_xyz')
   })
 
   it('刷新恢复 - avatar_task_id 保留', () => {

@@ -309,7 +309,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { call, queueSubmit, queueStatus, BackendError } from '../services/backendClient.js'
+import { call, queueSubmit, queueStatus } from '../services/backendClient.js'
 
 const exampleImages = ref([])
 const builtInAvatars = ref([])
@@ -412,8 +412,6 @@ onMounted(async () => {
     builtInAvatars.value = res?.items || builtInAvatars.value
   } catch {}
 
-  if (!window.api) return
-
   // 加载 HeyGen 状态
   await refreshHeygenStatus()
   await loadHeygenProfiles()
@@ -441,8 +439,9 @@ onMounted(async () => {
 
   try {
     const r = await call('voiceCloneModule', 'listVoices', {})
-    if (r && r.success && r.data) {
-      voices.value = r.data
+    const list = Array.isArray(r) ? r : (r?.voices || [])
+    if (list.length) {
+      voices.value = list
       if (voices.value.length && !voices.value.find(v => v.id === voiceId.value)) {
         voiceId.value = voices.value[0].id
       }
@@ -491,9 +490,7 @@ async function refreshHeygenStatus() {
 async function loadHeygenProfiles() {
   try {
     const r = await call('heygenProviderModule', 'list_avatar_profiles', {})
-    if (r && r.success) {
-      heygen.value.profiles = r.profiles || []
-    }
+    heygen.value.profiles = r?.profiles || []
   } catch {}
 }
 
@@ -508,14 +505,10 @@ async function saveHeygenKey() {
       api_key: heygen.value.apiKeyInput,
       account_name: 'HeyGen',
     })
-    if (r && r.success) {
-      heygen.value.apiKeyMasked = r.api_key_masked
-      heygen.value.apiKeyInput = ''
-      heygen.value.configured = true
-      message.success('保存成功')
-    } else {
-      message.error('保存失败: ' + (r?.error || '未知'))
-    }
+    heygen.value.apiKeyMasked = r.api_key_masked || ''
+    heygen.value.apiKeyInput = ''
+    heygen.value.configured = true
+    message.success('保存成功')
   } catch (e) {
     message.error(e.message || '保存失败')
   }
@@ -528,11 +521,8 @@ async function testHeygen() {
     const r = await call('heygenProviderModule', 'test_connection', {
       api_key: heygen.value.apiKeyInput || '',
     })
-    if (r && r.success) {
-      message.success(`连接正常 · 余额 ${r.remaining_quota ?? '未知'}`)
-    } else {
-      message.error('连接失败: ' + (r?.error || '未知'))
-    }
+    const quota = r.remaining_quota == null ? '' : ` · 余额 ${r.remaining_quota}`
+    message.success(`连接正常${quota}`)
   } catch (e) {
     message.error(e.message || '测试失败')
   }
@@ -548,15 +538,11 @@ async function clearHeygenKey() {
       try {
         // C1:清除必须调用后端删除接口,不能只清前端内存
         const r = await call('heygenProviderModule', 'delete_account', {})
-        if (r && r.success) {
-          heygen.value.apiKeyInput = ''
-          heygen.value.configured = false
-          heygen.value.apiKeyMasked = ''
-          heygen.value.profiles = []
-          message.success(`已清除后端保存的 HeyGen Key（删除 ${r.deleted || 0} 条）`)
-        } else {
-          message.error('后端删除失败: ' + (r?.error || '未知'))
-        }
+        heygen.value.apiKeyInput = ''
+        heygen.value.configured = false
+        heygen.value.apiKeyMasked = ''
+        heygen.value.profiles = []
+        message.success(`已清除后端保存的 HeyGen Key（删除 ${r.deleted || 0} 条）`)
       } catch (e) {
         message.error(e.message || '清除失败')
       }
@@ -582,12 +568,9 @@ async function saveProfile() {
       voice_id: heygen.value.voiceId,
       aspect_ratio: heygen.value.aspectRatio,
     })
-    if (r && r.success) {
-      message.success('数字人配置已保存')
-      await loadHeygenProfiles()
-    } else {
-      message.error('保存失败: ' + (r?.error || '未知'))
-    }
+    if (!r?.id) throw new Error('保存成功但没有返回配置 ID')
+    message.success('数字人配置已保存')
+    await loadHeygenProfiles()
   } catch (e) {
     message.error(e.message || '保存失败')
   }
@@ -613,12 +596,8 @@ async function deleteProfile(p) {
         const r = await call('heygenProviderModule', 'delete_avatar_profile', {
           profile_id: p.id,
         })
-        if (r && r.success) {
-          message.success('已删除')
-          await loadHeygenProfiles()
-        } else {
-          message.error('删除失败: ' + (r?.error || '未知'))
-        }
+        message.success(`已删除 ${r.deleted || 0} 条配置`)
+        await loadHeygenProfiles()
       } catch (e) {
         message.error(e.message || '删除失败')
       }
@@ -634,12 +613,8 @@ async function loadAvatars() {
   heygen.value.listingAvatars = true
   try {
     const r = await call('heygenProviderModule', 'list_avatars', {})
-    if (r && r.success) {
-      heygen.value.avatarList = r.avatars || []
-      message.success(`已加载 ${heygen.value.avatarList.length} 个 Avatar`)
-    } else {
-      message.error('拉取失败: ' + (r?.error || '未知'))
-    }
+    heygen.value.avatarList = r?.avatars || []
+    message.success(`已加载 ${heygen.value.avatarList.length} 个 Avatar`)
   } catch (e) {
     message.error(e.message || '拉取失败')
   }
@@ -654,12 +629,8 @@ async function loadVoices() {
   heygen.value.listingVoices = true
   try {
     const r = await call('heygenProviderModule', 'list_voices', {})
-    if (r && r.success) {
-      heygen.value.voiceList = r.voices || []
-      message.success(`已加载 ${heygen.value.voiceList.length} 个 Voice`)
-    } else {
-      message.error('拉取失败: ' + (r?.error || '未知'))
-    }
+    heygen.value.voiceList = r?.voices || []
+    message.success(`已加载 ${heygen.value.voiceList.length} 个 Voice`)
   } catch (e) {
     message.error(e.message || '拉取失败')
   }
@@ -758,14 +729,14 @@ function onBrowserAudio(event) {
 
 async function runTTS() {
   if (!ttsText.value) { message.warn('请输入文本'); return }
-  if (!window.api) {
-    message.info('浏览器预览不能调用本地 TTS，请在 Electron 应用里生成')
-    return
-  }
   ttsRunning.value = true
   try {
-    const outDir = await window.api.file.getTempDir()
-    const outPath = await window.api.path.join(outDir, `dh_tts_${Date.now()}.mp3`)
+    const outDir = window.api?.file?.getTempDir
+      ? await window.api.file.getTempDir()
+      : '/tmp/qingyu-clone/digital-human'
+    const outPath = window.api?.path?.join
+      ? await window.api.path.join(outDir, `dh_tts_${Date.now()}.mp3`)
+      : `${outDir}/dh_tts_${Date.now()}.mp3`
     const res = await call('voiceCloneModule', 'soundClone', {
       text: ttsText.value,
       voice_id: voiceId.value,
@@ -788,12 +759,9 @@ async function runTTS() {
 
 // ─── 提交生成 ────────────────────────────────────────────
 async function generateDigitalHuman() {
-  if (!window.api) {
-    message.info('浏览器预览不能提交生成，请在 Electron 应用里操作')
-    return
-  }
-
-  const devMode = await window.api.config.get('dev_mode')
+  const devMode = window.api?.config?.get
+    ? await window.api.config.get('dev_mode')
+    : '0'
   // BYOK：HeyGen 不扣积分配额；其他实验引擎按既定规则
   let cost = 0
   if (!isHeygen.value) {
@@ -801,7 +769,7 @@ async function generateDigitalHuman() {
     cost = costMap[engine.value] || 0
   }
   if (devMode === '1') cost = 0
-  if (cost > 0) {
+  if (cost > 0 && window.api?.points?.getBalance) {
     const balance = await window.api.points.getBalance()
     if (balance.success && balance.balance < cost) {
       message.warning(`积分不足：需要 ${cost}，当前 ${balance.balance}。请先充值`)
@@ -816,7 +784,9 @@ async function generateDigitalHuman() {
   progressMsg.value = '提交任务...'
 
   try {
-    const outDir = await window.api.file.getTempDir()
+    const outDir = window.api?.file?.getTempDir
+      ? await window.api.file.getTempDir()
+      : '/tmp/qingyu-clone/digital-human'
     let params, feature
     if (isHeygen.value) {
       feature = 'digital_human_heygen'
@@ -837,12 +807,7 @@ async function generateDigitalHuman() {
       }
     }
 
-    const submit = await call('apiQueueModule', 'submit_job', {
-      feature,
-      params,
-      primary_engine: engine.value,
-      cost_points: cost,
-    })
+    const submit = await queueSubmit(feature, params, engine.value, cost)
 
     // R1-C: backendClient 已 unwrap
     if (!submit?.task_id) {

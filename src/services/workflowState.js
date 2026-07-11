@@ -68,6 +68,7 @@ export function getInitialState() {
     audio_path: '',
     audio_duration: 0,
     avatar_task_id: '',     // 关键:同一时间只能有一个活动 task
+    avatar_provider_job_id: '',
     avatar_video_path: '',
     final_video_path: '',
     last_error: '',

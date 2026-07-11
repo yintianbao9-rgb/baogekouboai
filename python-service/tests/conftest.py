@@ -73,12 +73,21 @@ def isolated_app_data(monkeypatch, tmp_path):
             mod.reset_db_path()
         reloaded[mod_name] = mod
 
-    yield {
-        "app_data": app_data,
-        "fake_fixture": fake_fixture,
-        "modules": reloaded,
-        "tmp_path": tmp_path,
-    }
+    try:
+        yield {
+            "app_data": app_data,
+            "fake_fixture": fake_fixture,
+            "modules": reloaded,
+            "tmp_path": tmp_path,
+        }
+    finally:
+        # 模块常量在 importlib.reload 后不会随环境变量自动恢复。
+        # 先还原 monkeypatch，再让每个模块重新读取原始环境，避免测试结束后
+        # 仍指向已经被 pytest 删除的 tmp_path。
+        monkeypatch.undo()
+        for mod in reloaded.values():
+            if mod and hasattr(mod, "reset_db_path"):
+                mod.reset_db_path()
 
 
 @pytest.fixture
