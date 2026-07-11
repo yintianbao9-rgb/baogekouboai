@@ -34,8 +34,13 @@ HEYGEN_API_BASE = "https://api.heygen.com"
 HEYGEN_VERSION = "v3"
 
 # ── 本地存储 ───────────────────────────────────────────
-PROVIDER_DB = os.path.expanduser(
-    "~/Library/Application Support/qingyu-clone/provider_accounts.db"
+_DEFAULT_APP_DATA = os.path.expanduser(
+    "~/Library/Application Support/qingyu-clone"
+)
+APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
+PROVIDER_DB = os.environ.get(
+    "QINGYU_PROVIDER_DB",
+    os.path.join(APP_DATA_DIR, "provider_accounts.db"),
 )
 os.makedirs(os.path.dirname(PROVIDER_DB), exist_ok=True)
 
@@ -46,6 +51,16 @@ def _db() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode = WAL")
     conn.row_factory = sqlite3.Row
     return conn
+
+
+# 测试可调用：清掉路径缓存，重新读环境变量
+def reset_db_path():
+    global PROVIDER_DB, APP_DATA_DIR
+    APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
+    PROVIDER_DB = os.environ.get(
+        "QINGYU_PROVIDER_DB",
+        os.path.join(APP_DATA_DIR, "provider_accounts.db"),
+    )
 
 
 def _init() -> None:

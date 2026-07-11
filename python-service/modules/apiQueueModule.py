@@ -23,12 +23,21 @@ from datetime import datetime
 
 logger = logging.getLogger("apiQueueModule")
 
-JOB_DB = os.path.expanduser(
-    "~/Library/Application Support/qingyu-clone/jobs.db"
+# 数据库路径：测试可使用环境变量覆盖
+_DEFAULT_APP_DATA = os.path.expanduser(
+    "~/Library/Application Support/qingyu-clone"
+)
+APP_DATA_DIR = os.environ.get(
+    "QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA
+)
+JOB_DB = os.environ.get(
+    "QINGYU_JOB_DB",
+    os.path.join(APP_DATA_DIR, "jobs.db"),
 )
 
 
 def _db():
+    os.makedirs(os.path.dirname(JOB_DB) or ".", exist_ok=True)
     conn = sqlite3.connect(JOB_DB)
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA journal_mode = WAL")
@@ -37,7 +46,10 @@ def _db():
 
 def _is_dev_mode() -> bool:
     """开发模式：跳过积分扣减和余额检查（自己测试用）"""
-    main_db = os.path.expanduser("~/Library/Application Support/qingyu-clone/qingyu.db")
+    main_db = os.environ.get(
+        "QINGYU_MAIN_DB",
+        os.path.join(APP_DATA_DIR, "qingyu.db"),
+    )
     try:
         conn = sqlite3.connect(main_db)
         conn.execute("PRAGMA busy_timeout = 3000")
@@ -113,6 +125,16 @@ def _init():
 
 
 _init()
+
+
+# 测试可调用：清掉路径缓存，重新读环境变量
+def reset_db_path():
+    global JOB_DB, APP_DATA_DIR
+    APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
+    JOB_DB = os.environ.get(
+        "QINGYU_JOB_DB",
+        os.path.join(APP_DATA_DIR, "jobs.db"),
+    )
 
 
 # ─── 进度分段(第十七章) ─────────────────────────────

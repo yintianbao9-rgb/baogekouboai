@@ -20,5 +20,12 @@ export default defineConfig({
   resolve: {
     alias: { '@': path.resolve(__dirname, 'src') }
   },
-  server: { port: 5173 }
+  server: { port: 5173 },
+  // R1-B: 给 vitest 用同一份 alias + jsdom 环境
+  test: {
+    environment: 'jsdom',
+    globals: false,
+    include: ['src/**/*.test.{js,mjs}'],
+    setupFiles: ['src/test/setup.js'],
+  }
 })

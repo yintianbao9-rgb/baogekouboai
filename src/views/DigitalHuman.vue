@@ -309,6 +309,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { message, Modal } from 'ant-design-vue'
+import { call, queueSubmit, queueStatus, BackendError } from '../services/backendClient.js'
 
 const exampleImages = ref([])
 const builtInAvatars = ref([])
@@ -439,7 +440,7 @@ onMounted(async () => {
   } catch {}
 
   try {
-    const r = await window.api.python.call('voiceCloneModule', 'listVoices', {})
+    const r = await call('voiceCloneModule', 'listVoices', {})
     if (r && r.success && r.data) {
       voices.value = r.data
       if (voices.value.length && !voices.value.find(v => v.id === voiceId.value)) {
@@ -473,7 +474,7 @@ onMounted(async () => {
 // ─── HeyGen 状态/配置 ───────────────────────────────────────
 async function refreshHeygenStatus() {
   try {
-    const r = await window.api.python.call('heygenProviderModule', 'get_status', {})
+    const r = await call('heygenProviderModule', 'get_status', {})
     if (r && r.success !== false) {
       const data = r.data || r
       heygen.value.configured = !!data.configured
@@ -489,7 +490,7 @@ async function refreshHeygenStatus() {
 
 async function loadHeygenProfiles() {
   try {
-    const r = await window.api.python.call('heygenProviderModule', 'list_avatar_profiles', {})
+    const r = await call('heygenProviderModule', 'list_avatar_profiles', {})
     if (r && r.success) {
       heygen.value.profiles = r.profiles || []
     }
@@ -503,7 +504,7 @@ async function saveHeygenKey() {
   }
   heygen.value.saving = true
   try {
-    const r = await window.api.python.call('heygenProviderModule', 'save_account', {
+    const r = await call('heygenProviderModule', 'save_account', {
       api_key: heygen.value.apiKeyInput,
       account_name: 'HeyGen',
     })
@@ -524,7 +525,7 @@ async function saveHeygenKey() {
 async function testHeygen() {
   heygen.value.testing = true
   try {
-    const r = await window.api.python.call('heygenProviderModule', 'test_connection', {
+    const r = await call('heygenProviderModule', 'test_connection', {
       api_key: heygen.value.apiKeyInput || '',
     })
     if (r && r.success) {
@@ -546,7 +547,7 @@ async function clearHeygenKey() {
     onOk: async () => {
       try {
         // C1:清除必须调用后端删除接口,不能只清前端内存
-        const r = await window.api.python.call('heygenProviderModule', 'delete_account', {})
+        const r = await call('heygenProviderModule', 'delete_account', {})
         if (r && r.success) {
           heygen.value.apiKeyInput = ''
           heygen.value.configured = false
@@ -575,7 +576,7 @@ async function saveProfile() {
   }
   heygen.value.savingProfile = true
   try {
-    const r = await window.api.python.call('heygenProviderModule', 'save_avatar_profile', {
+    const r = await call('heygenProviderModule', 'save_avatar_profile', {
       name,
       avatar_id: heygen.value.avatarId,
       voice_id: heygen.value.voiceId,
@@ -609,7 +610,7 @@ async function deleteProfile(p) {
     okType: 'danger',
     onOk: async () => {
       try {
-        const r = await window.api.python.call('heygenProviderModule', 'delete_avatar_profile', {
+        const r = await call('heygenProviderModule', 'delete_avatar_profile', {
           profile_id: p.id,
         })
         if (r && r.success) {
@@ -632,7 +633,7 @@ async function loadAvatars() {
   }
   heygen.value.listingAvatars = true
   try {
-    const r = await window.api.python.call('heygenProviderModule', 'list_avatars', {})
+    const r = await call('heygenProviderModule', 'list_avatars', {})
     if (r && r.success) {
       heygen.value.avatarList = r.avatars || []
       message.success(`已加载 ${heygen.value.avatarList.length} 个 Avatar`)
@@ -652,7 +653,7 @@ async function loadVoices() {
   }
   heygen.value.listingVoices = true
   try {
-    const r = await window.api.python.call('heygenProviderModule', 'list_voices', {})
+    const r = await call('heygenProviderModule', 'list_voices', {})
     if (r && r.success) {
       heygen.value.voiceList = r.voices || []
       message.success(`已加载 ${heygen.value.voiceList.length} 个 Voice`)
@@ -765,21 +766,23 @@ async function runTTS() {
   try {
     const outDir = await window.api.file.getTempDir()
     const outPath = await window.api.path.join(outDir, `dh_tts_${Date.now()}.mp3`)
-    const res = await window.api.python.call('voiceCloneModule', 'soundClone', {
+    const res = await call('voiceCloneModule', 'soundClone', {
       text: ttsText.value,
       voice_id: voiceId.value,
       output_path: outPath,
       speed: ttsSpeed.value,
       model: 'speech-02-turbo',
     })
-    if (res.success) {
-      ttsAudio.value = res.data.output_path
-      ttsDuration.value = Math.round(res.data.duration || 0)
+    // R1-C: backendClient 已 unwrap;data 可能在 res.output_path 或 res.data.output_path(兼容旧模块)
+    const audioData = res?.output_path ? res : (res?.data || {})
+    if (audioData.output_path) {
+      ttsAudio.value = audioData.output_path
+      ttsDuration.value = Math.round(audioData.duration || 0)
       message.success(`配音完成 ${ttsDuration.value}秒`)
     } else {
-      message.error('配音失败: ' + res.error)
+      throw new Error('配音失败: 返回里没有音频路径')
     }
-  } catch (e) { message.error(e.message) }
+  } catch (e) { message.error(e.message || '配音失败') }
   ttsRunning.value = false
 }
 
@@ -834,25 +837,26 @@ async function generateDigitalHuman() {
       }
     }
 
-    const submit = await window.api.python.call('apiQueueModule', 'submit_job', {
+    const submit = await call('apiQueueModule', 'submit_job', {
       feature,
       params,
       primary_engine: engine.value,
       cost_points: cost,
     })
 
-    if (!submit.success) {
-      message.error('提交失败: ' + (submit.error || '未知'))
+    // R1-C: backendClient 已 unwrap
+    if (!submit?.task_id) {
+      message.error('提交失败: ' + (submit?.error || '返回里没有 task_id'))
       generating.value = false
       return
     }
 
-    taskId.value = submit.data.task_id
-    progressMsg.value = `任务已提交 (${submit.data.engine})，排队中...`
-    message.success(`任务已提交：${submit.data.task_id}`)
-    startPolling(submit.data.task_id)
+    taskId.value = submit.task_id
+    progressMsg.value = `任务已提交 (${submit.engine})，排队中...`
+    message.success(`任务已提交：${submit.task_id}`)
+    startPolling(submit.task_id)
   } catch (e) {
-    message.error(e.message)
+    message.error(e.message || '提交失败')
     generating.value = false
   }
 }
@@ -862,9 +866,9 @@ function startPolling(task_id) {
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = setInterval(async () => {
     try {
-      const r = await window.api.python.call('apiQueueModule', 'get_job', { task_id })
-      if (!r.success) return
-      const job = r.data
+      // R1-C: 用 queueStatus 统一队列轮询
+      const job = await queueStatus(task_id)
+      if (!job?.status) return
       progress.value = job.progress || 0
       progressMsg.value = job.progress_msg || job.status
       if (job.status === 'succeeded') {

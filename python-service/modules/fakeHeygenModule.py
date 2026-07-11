@@ -29,11 +29,25 @@ FAKE_WIDTH = 720
 FAKE_FPS = 24
 DEFAULT_TEST_DURATION = 8.0  # 秒 - C6 任务书要求的 8-10 秒范围
 
+_DEFAULT_APP_DATA = os.path.expanduser(
+    "~/Library/Application Support/qingyu-clone"
+)
+APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
+
 
 def _fixture_dir() -> str:
-    base = os.path.expanduser("~/Library/Application Support/qingyu-clone/fake_heygen")
+    base = os.environ.get(
+        "QINGYU_FAKE_FIXTURE_DIR",
+        os.path.join(APP_DATA_DIR, "fake_heygen"),
+    )
     os.makedirs(base, exist_ok=True)
     return base
+
+
+# 测试可调用：清掉路径缓存，重新读环境变量
+def reset_db_path():
+    global APP_DATA_DIR
+    APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
 
 
 def _which_ffmpeg() -> str:

@@ -46,13 +46,31 @@ from datetime import datetime
 
 logger = logging.getLogger("pointsModule")
 
-DB_PATH = os.path.expanduser("~/Library/Application Support/qingyu-clone/qingyu.db")
+_DEFAULT_APP_DATA = os.path.expanduser(
+    "~/Library/Application Support/qingyu-clone"
+)
+APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
+DB_PATH = os.environ.get(
+    "QINGYU_MAIN_DB",
+    os.path.join(APP_DATA_DIR, "qingyu.db"),
+)
 
 
 def _get_db():
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA busy_timeout = 3000")
     return conn
+
+
+# 测试可调用：清掉路径缓存，重新读环境变量
+def reset_db_path():
+    global DB_PATH, APP_DATA_DIR
+    APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
+    DB_PATH = os.environ.get(
+        "QINGYU_MAIN_DB",
+        os.path.join(APP_DATA_DIR, "qingyu.db"),
+    )
 
 
 def _get_user_id_from_token(token: str = "") -> str:
@@ -78,6 +96,12 @@ def init_tables():
     """初始化积分相关表"""
     conn = _get_db()
     conn.executescript("""
+        CREATE TABLE IF NOT EXISTS config (
+            key TEXT PRIMARY KEY,
+            value TEXT,
+            category TEXT
+        );
+
         CREATE TABLE IF NOT EXISTS _points_account (
             user_id TEXT PRIMARY KEY,
             balance INTEGER DEFAULT 0,
