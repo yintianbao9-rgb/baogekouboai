@@ -78,16 +78,17 @@ def _init():
             id TEXT PRIMARY KEY,
             user_id TEXT,
             feature TEXT NOT NULL,
-            status TEXT NOT NULL,            -- queued/running/succeeded/failed
+            status TEXT NOT NULL,            -- created/queued/running/succeeded/failed/cancelled/expired
             engine TEXT,                     -- aliyun720/aliyun480/volcengine_dh/...
             engines_tried TEXT,              -- JSON list
             params TEXT,                     -- JSON
             result TEXT,                     -- JSON
             error TEXT,
-            progress INTEGER DEFAULT 0,      -- 0-100
+            progress INTEGER DEFAULT 0,      -- 0-100 (按文档分段:0-10 提交/10-30 排队/30-70 推理/70-90 后处理/90-100 落盘)
             progress_msg TEXT,
             cost_points INTEGER DEFAULT 0,
             refunded INTEGER DEFAULT 0,
+            cancel_requested INTEGER DEFAULT 0,  -- 用户请求取消标记
             created_at TEXT DEFAULT (datetime('now')),
             updated_at TEXT DEFAULT (datetime('now')),
             finished_at TEXT
@@ -98,8 +99,103 @@ def _init():
     conn.commit()
     conn.close()
 
+    # 迁移:为已存在的 jobs 表加 cancel_requested 列
+    try:
+        c = _db()
+        cols = [r[1] for r in c.execute("PRAGMA table_info(jobs)").fetchall()]
+        if "cancel_requested" not in cols:
+            c.execute("ALTER TABLE jobs ADD COLUMN cancel_requested INTEGER DEFAULT 0")
+            c.commit()
+            logger.info("[queue] jobs 表已加 cancel_requested 列")
+        c.close()
+    except Exception as e:
+        logger.warning(f"[queue] 迁移 cancel_requested 失败: {e}")
+
 
 _init()
+
+
+# ─── 进度分段(第十七章) ─────────────────────────────
+# 0-10  任务提交、文件上传
+# 10-30 排队与资源准备
+# 30-70 模型生成
+# 70-90 后处理
+# 90-100 下载、落盘、校验
+PROGRESS_STAGES = [
+    (0, 10, "提交任务、上传文件"),
+    (10, 30, "排队中,等待 GPU 资源"),
+    (30, 70, "AI 推理中"),
+    (70, 90, "后处理中"),
+    (90, 100, "下载、落盘、校验"),
+]
+
+
+def _progress_stage(progress: int) -> str:
+    """根据进度返回当前阶段描述"""
+    for lo, hi, desc in PROGRESS_STAGES:
+        if lo <= progress < hi:
+            return desc
+    return "完成" if progress >= 100 else "准备中"
+
+
+# ─── 任务取消与过期(第十七章) ─────────────────────
+def cancel_job(task_id: str, reason: str = "用户取消") -> dict:
+    """请求取消任务(已 running 的会检查并退出,queued 的会跳过执行)"""
+    conn = _db()
+    row = conn.execute(
+        "SELECT status, cancel_requested FROM jobs WHERE id=?", (task_id,)
+    ).fetchone()
+    if not row:
+        conn.close()
+        return {"success": False, "error": "task not found"}
+    status = row[0]
+    if status in ("succeeded", "failed", "cancelled", "expired"):
+        conn.close()
+        return {"success": False, "error": f"任务已结束(status={status}),无法取消"}
+    conn.execute(
+        "UPDATE jobs SET cancel_requested=1, progress_msg=?, updated_at=datetime('now') WHERE id=?",
+        (f"已请求取消: {reason}", task_id),
+    )
+    conn.commit()
+    conn.close()
+    return {"success": True, "task_id": task_id, "status": status, "cancel_requested": True}
+
+
+def expire_old_jobs(max_hours: int = 24) -> dict:
+    """将超过 max_hours 还在 queued/running 的任务标记为 expired"""
+    conn = _db()
+    rows = conn.execute(
+        """SELECT id, status FROM jobs
+           WHERE status IN ('queued', 'running', 'created')
+             AND created_at < datetime('now', ?)""",
+        (f"-{max_hours} hours",),
+    ).fetchall()
+    expired_ids = [r[0] for r in rows]
+    if expired_ids:
+        placeholders = ",".join("?" * len(expired_ids))
+        conn.execute(
+            f"""UPDATE jobs
+                SET status='expired',
+                    error='任务超时({max_hours}小时未完成)',
+                    progress_msg='已过期',
+                    finished_at=datetime('now'),
+                    updated_at=datetime('now')
+                WHERE id IN ({placeholders})""",
+            expired_ids,
+        )
+    conn.commit()
+    conn.close()
+    return {"success": True, "expired_count": len(expired_ids), "task_ids": expired_ids}
+
+
+def is_cancel_requested(task_id: str) -> bool:
+    """检查任务是否被请求取消(在 _run_job_inner 循环里调用)"""
+    conn = _db()
+    row = conn.execute(
+        "SELECT cancel_requested FROM jobs WHERE id=?", (task_id,)
+    ).fetchone()
+    conn.close()
+    return bool(row and row[0] == 1)
 
 # 单进程内任务队列
 # 纯线程实现：用 threading.Semaphore 限流（不用 asyncio，避免跨 event loop 坑）
@@ -118,11 +214,33 @@ def _ensure_semaphore() -> threading.Semaphore:
 
 
 # ─── 引擎调度策略 ─────────────────────────────────
-# 数字人 dispatch 顺序：先 aliyun（最稳），失败再 volcengine，再 sadtalker
+# 商业主线（HeyGen）放第一位但**不**默认自动 failover：
+#   - 用户选定 heygen 后，HeyGen 失败 → 任务直接失败，让用户检查 Key / Avatar / Voice / 余额。
+#   - LongCat / InfiniteTalk / 阿里云 / SadTalker 仅在「实验引擎」高级开关里走 chain。
+# 数字人 dispatch 顺序：HeyGen(推荐)→ LongCat → 阿里 720P → 阿里 480P → SadTalker。
+# 但这个 chain 只对未显式指定 engine 的情况生效；显式指定时按 _do_dispatch 单次执行不 failover。
 ENGINE_CHAIN = {
-    "digital_human": ["aliyun720", "aliyun480", "volcengine_dh", "sadtalker"],
+    "digital_human": ["heygen", "longcat_cloud", "aliyun720", "aliyun480", "sadtalker"],
     "default": ["primary"],
 }
+
+# 这些引擎被认为「实验引擎」。当用户选 heygen 时失败不自动切换；显式选实验引擎时才走 failover。
+# 但即便在这里，明示「heygen」失败也直接抛错（apiQueueModule._run_job_inner 里有策略层）。
+_EXPERIMENTAL_ENGINES = {
+    "longcat_cloud",
+    "infinitetalk-480",
+    "infinitetalk-720",
+    "cloud_gpu",
+    "aliyun720",
+    "aliyun480",
+    "volcengine_dh",
+    "sadtalker",
+}
+
+
+def _is_explicit_engine(engine: str) -> bool:
+    """数字人专用：用户明确选了某引擎时，不连环 failover。"""
+    return engine == "heygen" or engine in _EXPERIMENTAL_ENGINES
 
 
 def _resolve_feature(feature: str) -> str:
@@ -133,6 +251,8 @@ def _resolve_feature(feature: str) -> str:
 
 
 def _next_engine(current: str, feature: str) -> str | None:
+    if _is_explicit_engine(current):
+        return None
     feature_key = _resolve_feature(feature)
     chain = ENGINE_CHAIN.get(feature_key, ENGINE_CHAIN["default"])
     if current not in chain:
@@ -179,13 +299,14 @@ def submit_job(
             return {"success": False, "error": f"扣分失败: {e}"}
 
     job_id = f"job_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
-    engine = primary_engine or ENGINE_CHAIN.get(feature, ["primary"])[0]
+    feature_key = _resolve_feature(feature)
+    engine = primary_engine or ENGINE_CHAIN.get(feature_key, ["primary"])[0]
 
     conn = _db()
     conn.execute(
         """INSERT INTO jobs
-           (id, user_id, feature, status, engine, engines_tried, params, cost_points, progress)
-           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, 0)""",
+           (id, user_id, feature, status, engine, engines_tried, params, cost_points, progress, progress_msg)
+           VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, 5, '已提交,等待调度')""",
         (job_id, user_id, feature, engine, json.dumps([engine]), json.dumps(params), cost_points),
     )
     conn.commit()
@@ -232,20 +353,43 @@ def _run_job_sync(job_id: str, feature: str, engine: str, params: dict, user_id:
 
 def _run_job_inner(job_id: str, feature: str, engine: str, params: dict, user_id: str, cost_points: int):
     """实际跑任务，引擎失败时自动 failover"""
-    _update_job(job_id, status="running", progress=5, progress_msg="排队完成，开始执行")
+    # 取消检查
+    if is_cancel_requested(task_id=job_id):
+        _update_job(
+            job_id, status="cancelled", progress=0,
+            progress_msg="已取消(开始执行前)", finished_at=datetime.utcnow().isoformat(),
+        )
+        if cost_points > 0 and user_id:
+            _refund_points(user_id, cost_points, job_id)
+        return
+
+    _update_job(job_id, status="running", progress=10, progress_msg="开始执行")
 
     engines_tried = [engine]
     current = engine
 
     while current:
+        # 取消检查(每个 engine 切换前)
+        if is_cancel_requested(task_id=job_id):
+            _update_job(
+                job_id, status="cancelled",
+                progress_msg=f"已取消(尝试 {engines_tried} 后)",
+                finished_at=datetime.utcnow().isoformat(),
+            )
+            if cost_points > 0 and user_id:
+                _refund_points(user_id, cost_points, job_id)
+            return
+
         try:
             _update_job(
-                job_id, engine=current, progress=10,
+                job_id, engine=current, progress=30,
                 progress_msg=f"使用 {current} 生成中...",
             )
             logger.info(f"[queue] {job_id} 启动 engine={current}")
 
             result = _do_dispatch(feature, current, params)
+            if isinstance(result, dict) and result.get("success") is False:
+                raise RuntimeError(result.get("error") or f"{current} 返回失败")
 
             _update_job(
                 job_id,
@@ -263,7 +407,10 @@ def _run_job_inner(job_id: str, feature: str, engine: str, params: dict, user_id
             err = f"{type(e).__name__}: {e}"
             logger.warning(f"[queue] {job_id} engine={current} 失败: {err}")
             logger.debug(traceback.format_exc())
-            next_engine = _next_engine(current, feature)
+            # 明确选了 heygen 或其他实验引擎时，**不**连环 failover：
+            # 不同引擎成本/授权差异很大，不能静默切换。
+            failover_allowed = not _is_explicit_engine(current)
+            next_engine = _next_engine(current, feature) if failover_allowed else None
             if next_engine:
                 engines_tried.append(next_engine)
                 current = next_engine
@@ -360,6 +507,34 @@ def _do_dispatch(feature: str, engine: str, params: dict) -> dict:
     """同步执行具体任务"""
     feature_key = _resolve_feature(feature)
     if feature_key == "digital_human":
+        if engine == "heygen":
+            # HeyGen 商业主线：走 heygenProviderModule。
+            # 失败由该模块抛出，由 _run_job_inner 决定是否 failover（默认：failover，仅在显式选「实验引擎」时）。
+            hp = importlib.import_module("heygenProviderModule")
+            return hp.generate_digital_human_job(
+                script_text=params.get("script_text")
+                or params.get("text")
+                or "",
+                avatar_id=params.get("avatar_id") or "",
+                voice_id=params.get("voice_id") or "",
+                output_dir=params.get("output_dir") or "",
+                title=params.get("title") or "HeyGen数字人口播",
+                aspect_ratio=params.get("aspect_ratio") or "9:16",
+                user_id=params.get("user_id"),
+            )
+        if engine == "fake_heygen":
+            # 第一轮 E2E：走 fake_heygen，不消耗真实 HeyGen 积分。
+            fp = importlib.import_module("fakeHeygenModule")
+            return fp.generate_digital_human_job(
+                script_text=params.get("script_text") or params.get("text") or "",
+                audio_file=params.get("audio_file") or "",
+                avatar_id=params.get("avatar_id") or "fake_avatar_default",
+                voice_id=params.get("voice_id") or "",
+                output_dir=params.get("output_dir") or "",
+                title=params.get("title") or "Fake HeyGen 口播",
+                aspect_ratio=params.get("aspect_ratio") or "9:16",
+                user_id=params.get("user_id"),
+            )
         hm = importlib.import_module("humanModule")
         return hm.generateDigitalHuman(
             audio_file=params.get("audio_file"),

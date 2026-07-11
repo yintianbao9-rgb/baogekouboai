@@ -16,7 +16,7 @@
       <a-table
         :dataSource="jobs"
         :columns="columns"
-        rowKey="id"
+        rowKey="task_id"
         size="middle"
         :pagination="{pageSize:20}"
       >
@@ -26,6 +26,18 @@
           </template>
           <template v-if="column.key === 'progress'">
             <a-progress :percent="record.progress || 0" size="small" :status="record.status==='failed' ? 'exception' : (record.progress>=100?'success':'active')" />
+          </template>
+          <template v-if="column.key === 'provider'">
+            <a-tag :color="record.engine === 'heygen' ? 'success' : 'default'" size="small">
+              {{ record.engine === 'heygen' ? 'HeyGen' : record.engine }}
+            </a-tag>
+            <span v-if="record.result?.provider_job_id" style="color:#888;font-size:11px;margin-left:4px">
+              #{{ String(record.result.provider_job_id).slice(0, 8) }}
+            </span>
+          </template>
+          <template v-if="column.key === 'cost'">
+            <span v-if="record.cost_points">{{ record.cost_points }} 积分</span>
+            <span v-else style="color:#22c55e;font-size:11px">BYOK</span>
           </template>
           <template v-if="column.key === 'engines'">
             <a-space wrap>
@@ -40,10 +52,10 @@
             <span v-else style="color:#888">—</span>
           </template>
           <template v-if="column.key === 'error'">
-            <a-tooltip v-if="record.error" :title="record.error">
-              <span style="color:#ef4444;cursor:help">⚠️ 失败</span>
+            <a-tooltip v-if="record.error" :title="formatError(record)">
+              <span style="color:#ef4444;cursor:help">{{ friendlyError(record) }}</span>
             </a-tooltip>
-            <a-tag v-if="record.refunded" color="orange" size="small">已退</a-tag>
+            <a-tag v-if="record.refunded" color="orange" size="small" style="margin-left:6px">已退</a-tag>
           </template>
           <template v-if="column.key === 'time'">
             <div>{{ formatTime(record.created_at) }}</div>
@@ -60,12 +72,15 @@
     <!-- 详情弹窗 -->
     <a-modal v-model:open="detailVisible" title="任务详情" :footer="null" width="700px">
       <a-descriptions v-if="currentJob" :column="1" bordered size="small">
-        <a-descriptions-item label="任务ID">{{ currentJob.id }}</a-descriptions-item>
+        <a-descriptions-item label="任务ID">{{ currentJob.task_id || currentJob.id }}</a-descriptions-item>
         <a-descriptions-item label="功能">{{ currentJob.feature }}</a-descriptions-item>
         <a-descriptions-item label="状态">
           <a-tag :color="statusColor(currentJob.status)">{{ statusText(currentJob.status) }}</a-tag>
         </a-descriptions-item>
         <a-descriptions-item label="当前引擎">{{ currentJob.engine }}</a-descriptions-item>
+        <a-descriptions-item v-if="currentJob.result?.provider_job_id" label="Provider Job ID">
+          {{ currentJob.result.provider_job_id }}
+        </a-descriptions-item>
         <a-descriptions-item label="试过的引擎">
           <a-space wrap>
             <a-tag v-for="e in currentJob.engines_tried || []" :key="e" size="small">{{ e }}</a-tag>
@@ -82,7 +97,7 @@
           <span class="file-link" @click="revealInFinder(currentJob.result.output_file)">{{ currentJob.result.output_file }}</span>
         </a-descriptions-item>
         <a-descriptions-item v-if="currentJob.error" label="错误信息">
-          <pre style="color:#ef4444;white-space:pre-wrap;word-break:break-all;margin:0">{{ currentJob.error }}</pre>
+          <pre style="color:#ef4444;white-space:pre-wrap;word-break:break-all;margin:0">{{ formatError(currentJob) }}</pre>
         </a-descriptions-item>
       </a-descriptions>
     </a-modal>
@@ -92,6 +107,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { message, Modal } from 'ant-design-vue'
+import { queueList } from '../services/backendClient.js'
 
 const jobs = ref([])
 const loading = ref(false)
@@ -100,14 +116,15 @@ const currentJob = ref(null)
 
 const columns = [
   { title: '任务ID', key: 'task_id', dataIndex: 'task_id', width: 180, ellipsis: true },
-  { title: '功能', key: 'feature', dataIndex: 'feature', width: 200, ellipsis: true },
+  { title: '功能', key: 'feature', dataIndex: 'feature', width: 180, ellipsis: true },
   { title: '状态', key: 'status', dataIndex: 'status', width: 90 },
   { title: '进度', key: 'progress', dataIndex: 'progress', width: 130 },
-  { title: '引擎', key: 'engines', dataIndex: 'engines_tried', width: 220 },
-  { title: '输出文件', key: 'output', width: 200 },
-  { title: '异常', key: 'error', width: 80 },
+  { title: '引擎/Provider', key: 'provider', width: 160 },
+  { title: '积分', key: 'cost', width: 80 },
+  { title: '输出文件', key: 'output', width: 220 },
+  { title: '异常', key: 'error', width: 220 },
   { title: '时间', key: 'time', width: 160 },
-  { title: '操作', key: 'action', width: 120, fixed: 'right' },
+  { title: '操作', key: 'action', width: 110, fixed: 'right' },
 ]
 
 const stats = computed(() => {
@@ -127,6 +144,25 @@ function statusColor(s) {
   return { queued: 'default', running: 'processing', succeeded: 'success', failed: 'error' }[s] || 'default'
 }
 
+// 故障 → 用户可读的中文短句。priority order matters。
+function friendlyError(record) {
+  const raw = (record?.error || '').toString()
+  if (!raw) return '失败'
+  if (/401|unauthor|invalid api key|api key/i.test(raw)) return '⚠️ API Key 无效'
+  if (/avatar.*not found|avatar.*invalid|invalid.*avatar/i.test(raw)) return '⚠️ Avatar ID 无效'
+  if (/voice.*not found|voice.*invalid|invalid.*voice/i.test(raw)) return '⚠️ Voice ID 无效'
+  if (/quota|balance|insufficient|exhausted/i.test(raw)) return '⚠️ HeyGen 余额/积分不足'
+  if (/concurrency|parallel|rate limit|too many/i.test(raw)) return '⚠️ HeyGen 并发限制'
+  if (/timeout|timed out|deadline/i.test(raw)) return '⚠️ 生成超时'
+  if (/network|connect|unreachable/i.test(raw)) return '⚠️ 网络错误'
+  return '⚠️ 失败'
+}
+
+// 详情弹窗里显示完整、原始错误栈，便于排查。
+function formatError(record) {
+  return record?.error || ''
+}
+
 function formatTime(s) {
   if (!s) return '—'
   return s.replace('T', ' ').slice(0, 19)
@@ -143,8 +179,11 @@ function durationStr(j) {
 async function refresh() {
   loading.value = true
   try {
-    const r = await window.api.queue.list(null, 100)
-    if (r.success) jobs.value = r.jobs
+    // C1:统一调用契约。Electron 走 window.api.queue,Browser 走 backendClient.queueList。
+    const r = window.api?.queue?.list
+      ? await window.api.queue.list(null, 100)
+      : await queueList(null, 100)
+    if (r?.success) jobs.value = r.jobs || []
   } catch (e) { message.error('加载失败: ' + e.message) }
   loading.value = false
 }
@@ -163,7 +202,7 @@ async function revealInFinder(path) {
 async function deleteJob(job) {
   Modal.confirm({
     title: '删除任务记录？',
-    content: `任务 ${job.id} 将从历史中删除（视频文件不会被删除）`,
+    content: `任务 ${job.task_id || job.id} 将从历史中删除（视频文件不会被删除）`,
     okType: 'danger',
     onOk: () => { message.info('API 暂未支持删除，后续补'); refresh() }
   })

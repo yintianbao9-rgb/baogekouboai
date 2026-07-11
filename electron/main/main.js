@@ -206,7 +206,17 @@ async function callPythonModule(moduleName, functionName, params = {}) {
     })
     return { success: true, data: res.data }
   } catch (err) {
-    return { success: false, error: err.message }
+    // 不只是 axios 的 message，要尝试拿 FastAPI 返回的 detail（500/422 等都会带）
+    let detail = err.message
+    try {
+      const data = err?.response?.data
+      if (data) {
+        if (typeof data === 'string') detail = data
+        else if (data.detail) detail = (typeof data.detail === 'string') ? data.detail : JSON.stringify(data.detail)
+        else detail = JSON.stringify(data)
+      }
+    } catch (_) { /* ignore */ }
+    return { success: false, error: detail, status: err?.response?.status }
   }
 }
 
@@ -292,16 +302,55 @@ function registerAllIpc() {
   registerIpc('shell:open-external', async (url) => shell.openExternal(url))
   registerIpc('shell:show-item-in-folder', async (p) => shell.showItemInFolder(p))
 
+  registerIpc('resources:list', async (type) => {
+    const allowed = new Set([
+      'voices',
+      'avatars',
+      'backgrounds',
+      'subtitle-styles',
+      'scripts-templates',
+      'bgm',
+      'templates',
+      'cover-templates'
+    ])
+    if (!allowed.has(type)) throw new Error(`Unsupported resource type: ${type}`)
+    const dir = path.join(APP_ROOT, 'resources', type)
+    const manifestPath = path.join(dir, 'manifest.json')
+    if (!fs.existsSync(manifestPath)) return { type, dir, items: [] }
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
+    const keyMap = {
+      voices: 'voices',
+      avatars: 'avatars',
+      backgrounds: 'backgrounds',
+      'subtitle-styles': 'styles',
+      'scripts-templates': 'templates',
+      bgm: 'bgm',
+      templates: 'templates',
+      'cover-templates': 'templates'
+    }
+    const key = keyMap[type]
+    const items = (manifest[key] || []).map(item => {
+      const file = item.file || item.preview_file || item.sample_file || ''
+      const file_path = file ? path.join(dir, file) : ''
+      return {
+        ...item,
+        file_path,
+        exists: file_path ? fs.existsSync(file_path) : false
+      }
+    })
+    return { type, dir, items, manifest }
+  })
+
   registerIpc('queue:list', async (data) => {
-    const r = await callModule('apiQueueModule', 'list_jobs', { user_id: data.userId, limit: data.limit || 50 })
+    const r = await callPythonModule('apiQueueModule', 'list_jobs', { user_id: data.userId, limit: data.limit || 50 })
     return r
   })
   registerIpc('queue:status', async (data) => {
-    const r = await callModule('apiQueueModule', 'get_job', { task_id: data.taskId })
+    const r = await callPythonModule('apiQueueModule', 'get_job', { task_id: data.taskId })
     return r
   })
   registerIpc('queue:submit', async (data) => {
-    const r = await callModule('apiQueueModule', 'submit_job', {
+    const r = await callPythonModule('apiQueueModule', 'submit_job', {
       feature: data.feature,
       params: data.params,
       primary_engine: data.primaryEngine,
