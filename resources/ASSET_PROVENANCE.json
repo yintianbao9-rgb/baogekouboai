@@ -1,0 +1,78 @@
+{
+  "_schema_version": "1.0",
+  "_doc": "R3a 资源来源与授权登记。每个 local asset 必须有恰好一条记录,字段含 sha256/source_type/source_url/license/attribution_required/retrieved_at/notes。source_type 仅允许 original / user_authorized / redistributable_stock;本轮所有 R3a 新增素材均为 original(程序生成)。",
+  "assets": [
+    {
+      "resource_id": "bgm_demo_calm",
+      "file": "bgm/bgm_demo_calm.mp3",
+      "sha256": "c287d053df84b25aa011fdd9e522a66df7d2454af8c2aaeebd4e88e82c43c6d7",
+      "source_type": "original",
+      "source_url": "original",
+      "license": "原创,项目内自有,可随桌面应用再分发",
+      "attribution_required": false,
+      "retrieved_at": "2026-07-12",
+      "notes": "440Hz sine wave + tremolo,30 秒,ffmpeg lavfi 生成,作为轻快/情绪演示音轨;不是真人音乐,无版权风险"
+    },
+    {
+      "resource_id": "bgm_demo_upbeat",
+      "file": "bgm/bgm_demo_upbeat.mp3",
+      "sha256": "0c61f20e9a4fa88e60aa0459a99ce2e857d40728718c9e6052dc9435effb3eb5",
+      "source_type": "original",
+      "source_url": "original",
+      "license": "原创,项目内自有,可随桌面应用再分发",
+      "attribution_required": false,
+      "retrieved_at": "2026-07-12",
+      "notes": "523Hz sine wave + tremolo,30 秒,ffmpeg lavfi 生成,作为节奏/活泼演示音轨;不是真人音乐,无版权风险"
+    },
+    {
+      "resource_id": "bgm_demo_focused",
+      "file": "bgm/bgm_demo_focused.mp3",
+      "sha256": "d43dde6a2229cb0a8c2cf3d0b12bb2bffaebc0084cd288f32481a6f61b3e1191",
+      "source_type": "original",
+      "source_url": "original",
+      "license": "原创,项目内自有,可随桌面应用再分发",
+      "attribution_required": false,
+      "retrieved_at": "2026-07-12",
+      "notes": "349Hz sine wave + tremolo,30 秒,ffmpeg lavfi 生成,作为专注/课程演示音轨;不是真人音乐,无版权风险"
+    },
+    {
+      "resource_id": "bg_demo_office_blue",
+      "file": "backgrounds/bg_demo_office_blue.jpg",
+      "sha256": "eb8696358f2a1fc3771a971c081079ebafc77d4fea47e69cf4d0b8f9f7d62c12",
+      "source_type": "original",
+      "source_url": "original",
+      "license": "原创,项目内自有,可随桌面应用再分发",
+      "attribution_required": false,
+      "retrieved_at": "2026-07-12",
+      "notes": "1080x1920 纯色 #1e3a8a JPG,ffmpeg color filter 生成,演示用办公室/商务蓝背景;不是真实摄影,无版权风险"
+    },
+    {
+      "resource_id": "bg_demo_lifestyle_teal",
+      "file": "backgrounds/bg_demo_lifestyle_teal.jpg",
+      "sha256": "0a2de6641d05aa2285558ff793facf0d4fc40859d42af3560b70219b05920718",
+      "source_type": "original",
+      "source_url": "original",
+      "license": "原创,项目内自有,可随桌面应用再分发",
+      "attribution_required": false,
+      "retrieved_at": "2026-07-12",
+      "notes": "1080x1920 纯色 #0f766e JPG,ffmpeg color filter 生成,演示用生活方式/青绿背景;不是真实摄影,无版权风险"
+    },
+    {
+      "resource_id": "bg_demo_classroom_brown",
+      "file": "backgrounds/bg_demo_classroom_brown.jpg",
+      "sha256": "e728b31506d1c403f017989a22ebc00ff967a4da00b8e7fa0cdfebd1320f0a8e",
+      "source_type": "original",
+      "source_url": "original",
+      "license": "原创,项目内自有,可随桌面应用再分发",
+      "attribution_required": false,
+      "retrieved_at": "2026-07-12",
+      "notes": "1080x1920 纯色 #7c2d12 JPG,ffmpeg color filter 生成,演示用教室/暖棕背景;不是真实摄影,无版权风险"
+    }
+  ],
+  "blockers": [
+    {
+      "category": "数字人演示视频",
+      "reason": "无法在无授权情况下生成可识别人物视频;SHOOTING_GUIDE.md 描述需要拍摄真人。R3a 收缩 avatars manifest 到 0 个本地数字人,UI 显示'上传你的授权素材'入口;真实数字人素材需用户后续拍摄或采购授权素材后入库。"
+    }
+  ]
+}

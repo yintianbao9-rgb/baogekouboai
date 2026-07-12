@@ -1,6 +1,6 @@
 {
   "_schema_version": "1.0",
-  "_doc": "内置背景库(第十章第3节)。image 背景用 png/jpg,video 背景用 mp4。type 决定是 image/video/color/animation。",
+  "_doc": "R3a: 内置背景库。color 类型 = 纯色无文件(image 类型必须 file 存在)。本轮收缩到 5 个 color placeholder + 3 个 original demo 图片;真实摄影背景需用户提供 user_authorized 或 redistributable_stock 授权素材后入库。",
   "backgrounds": [
     {
       "id": "bg_pure_white",
@@ -31,48 +31,6 @@
       "tags": ["纯色", "女性", "种草"]
     },
     {
-      "id": "bg_office_modern",
-      "name": "现代办公室",
-      "type": "image",
-      "file": "bg_office_modern.jpg",
-      "tags": ["办公室", "商务", "知识"]
-    },
-    {
-      "id": "bg_livestream_knowledge",
-      "name": "知识直播间",
-      "type": "image",
-      "file": "bg_livestream_knowledge.jpg",
-      "tags": ["直播间", "知识", "主播"]
-    },
-    {
-      "id": "bg_livestream_ecom",
-      "name": "电商直播间",
-      "type": "image",
-      "file": "bg_livestream_ecom.jpg",
-      "tags": ["直播间", "电商", "带货"]
-    },
-    {
-      "id": "bg_classroom",
-      "name": "培训教室",
-      "type": "image",
-      "file": "bg_classroom.jpg",
-      "tags": ["教室", "课程", "教育"]
-    },
-    {
-      "id": "bg_ecommerce",
-      "name": "电商展示台",
-      "type": "image",
-      "file": "bg_ecommerce.jpg",
-      "tags": ["电商", "产品", "展示"]
-    },
-    {
-      "id": "bg_tech_data",
-      "name": "科技数据大屏",
-      "type": "image",
-      "file": "bg_tech_data.jpg",
-      "tags": ["科技", "AI", "数据"]
-    },
-    {
       "id": "bg_minimal_light",
       "name": "极简浅色",
       "type": "color",
@@ -80,12 +38,32 @@
       "tags": ["极简", "课程", "知识"]
     },
     {
-      "id": "bg_lifestyle",
-      "name": "生活方式",
+      "id": "bg_demo_office_blue",
+      "name": "演示·商务蓝",
       "type": "image",
-      "file": "bg_lifestyle.jpg",
-      "tags": ["生活", "种草", "年轻"]
+      "file": "bg_demo_office_blue.jpg",
+      "tags": ["演示", "办公室", "商务"],
+      "demo": true,
+      "source_type": "original"
+    },
+    {
+      "id": "bg_demo_lifestyle_teal",
+      "name": "演示·生活方式青",
+      "type": "image",
+      "file": "bg_demo_lifestyle_teal.jpg",
+      "tags": ["演示", "生活", "种草"],
+      "demo": true,
+      "source_type": "original"
+    },
+    {
+      "id": "bg_demo_classroom_brown",
+      "name": "演示·教室暖棕",
+      "type": "image",
+      "file": "bg_demo_classroom_brown.jpg",
+      "tags": ["演示", "教室", "教育"],
+      "demo": true,
+      "source_type": "original"
     }
   ],
-  "_to_add": "建议 20-30 个,当前 12 个。补:老板办公室 / 街景 / 餐厅 / 展厅 / 渐变色 / 模糊背景。优先级:办公室 + 直播间 + 教室 + 极简 = 已覆盖核心场景,其余可后期补"
+  "_to_add": "真实摄影/插画背景需 user_authorized 或 redistributable_stock 授权素材,登记 ASSET_PROVENANCE.json 后入库"
 }

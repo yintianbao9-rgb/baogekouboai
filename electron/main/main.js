@@ -436,10 +436,18 @@ function registerAllIpc() {
     const items = (manifest[key] || []).map(item => {
       const file = item.file || item.preview_file || item.sample_file || ''
       const file_path = file ? path.join(dir, file) : ''
+      const exists = file_path ? fs.existsSync(file_path) : false
+      // R3a:availability = local|remote|unavailable;selectable = true(可选用)
+      const availability = exists ? 'local'
+        : (item.provider && String(item.provider).trim() !== '') ? 'remote'
+        : 'unavailable'
+      const selectable = (availability === 'local') || (availability === 'remote')
       return {
         ...item,
         file_path,
-        exists: file_path ? fs.existsSync(file_path) : false
+        exists,
+        availability,
+        selectable,
       }
     })
     return { type, dir, items, manifest }

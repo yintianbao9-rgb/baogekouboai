@@ -156,7 +156,7 @@
                 <img :src="'file://' + img" class="face-preview" />
               </div>
               <button
-                v-for="avatar in builtInAvatars"
+                v-for="avatar in selectableAvatars"
                 :key="avatar.id"
                 class="avatar-card"
                 :class="{ active: selectedAvatarId === avatar.id }"
@@ -164,9 +164,16 @@
               >
                 <span class="avatar-initial">{{ avatar.name.slice(0, 1) }}</span>
                 <strong>{{ avatar.name }}</strong>
-                <small>{{ avatar.tags?.slice(0, 2).join(' / ') || '内置形象' }}</small>
-                <em v-if="!avatar.exists">待导入素材</em>
+                <small>{{ avatar.tags?.slice(0, 2).join(' / ') || (avatar.demo ? '演示素材' : '内置形象') }}</small>
+                <em v-if="avatar.availability === 'remote'">需配置 Provider</em>
+                <em v-else-if="avatar.demo" class="demo-tag">演示</em>
               </button>
+              <div v-if="!selectableAvatars.length && !remoteAvatars.length" class="empty-avatar-hint">
+                <p>暂无内置数字人素材。</p>
+                <p style="font-size:12px;color:#888">
+                  R3a:无法在无授权情况下生成可识别人物演示形象。请上传你自己的授权照片/视频。
+                </p>
+              </div>
             </div>
           </div>
           <a-divider>或上传自定义素材</a-divider>
@@ -314,6 +321,10 @@ import { call, queueSubmit, queueStatus } from '../services/backendClient.js'
 const exampleImages = ref([])
 const builtInAvatars = ref([])
 const selectedAvatarId = ref('')
+
+// R3a:按 availability 过滤 — unavailable 不渲染(避免显示'待导入素材');remote 单独标'需配置 Provider'
+const selectableAvatars = computed(() => (builtInAvatars.value || []).filter(a => a.availability === 'local'))
+const remoteAvatars = computed(() => (builtInAvatars.value || []).filter(a => a.availability === 'remote'))
 const selectedImage = ref('')
 const customImage = ref('')
 const customVideo = ref('')
@@ -655,12 +666,19 @@ function selectBuiltInAvatar(avatar) {
   selectedAvatarId.value = avatar.id
   customImage.value = ''
   customVideo.value = ''
-  if (avatar.exists && avatar.file_path) {
-    selectedImage.value = avatar.file_path
+  // R3a:本地视频走 customVideo(不写入 selectedImage);
+  // 本地图片走 customImage。availability=remote 时不允许选(unavailable 时显示上传入口)。
+  if (avatar.availability === 'local' && avatar.file_path) {
+    if (avatar.media_type === 'video' || /\.mp4$/i.test(avatar.file_path)) {
+      customVideo.value = avatar.file_path
+      message.success(`已选演示视频: ${avatar.name}`)
+    } else {
+      customImage.value = avatar.file_path
+      message.success(`已选演示图片: ${avatar.name}`)
+    }
     return
   }
-  selectedImage.value = ''
-  message.info('这个内置形象的素材文件还没导入，可以先上传自己的照片或视频。')
+  message.info('内置数字人素材暂未提供(需用户授权素材);请上传自己的照片或视频。')
 }
 async function uploadImage() {
   if (!window.api) {

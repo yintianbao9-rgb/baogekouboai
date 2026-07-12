@@ -25,6 +25,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -55,7 +56,7 @@ async function pathExists(p) {
 async function ffprobeInfo(file) {
   const args = ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', file]
   return new Promise((resolve) => {
-    const proc = spawn(args.ffprobe ?? 'ffprobe', args.slice(1), { timeout: 15000 })
+    const proc = spawn(args.ffprobe ?? 'ffprobe', ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 15000 })
     let out = ''
     let err = ''
     proc.stdout.on('data', (d) => out += d)
@@ -380,6 +381,51 @@ function printReport(report) {
   console.log(`  remote_preset 远端 : ${report.remote_preset_count}`)
 }
 
+// ─── ASSET_PROVENANCE 校验 ──────────────────────────
+async function checkProvenance(resourcesDir, report) {
+  const provPath = path.join(resourcesDir, 'ASSET_PROVENANCE.json')
+  if (!(await pathExists(provPath))) {
+    report.provenance = { exists: false, assets_total: 0, missing: [], hash_mismatch: [], schema_invalid: true }
+    return
+  }
+  let prov
+  try { prov = JSON.parse(await fs.readFile(provPath, 'utf-8')) }
+  catch (e) {
+    report.provenance = { exists: true, parse_error: e.message, schema_invalid: true }
+    return
+  }
+  const assets = Array.isArray(prov.assets) ? prov.assets : []
+  const required = ['resource_id', 'file', 'sha256', 'source_type', 'source_url', 'license', 'attribution_required', 'retrieved_at']
+  const allowedSourceTypes = new Set(['original', 'user_authorized', 'redistributable_stock'])
+  const missing = []
+  const hashMismatch = []
+  let schemaInvalid = false
+  for (const a of assets) {
+    for (const k of required) {
+      if (a[k] === undefined || a[k] === null) {
+        missing.push({ resource_id: a.resource_id || '(no-id)', field: k })
+        schemaInvalid = true
+      }
+    }
+    if (a.source_type && !allowedSourceTypes.has(a.source_type)) {
+      missing.push({ resource_id: a.resource_id, field: 'source_type_invalid' })
+      schemaInvalid = true
+    }
+    if (a.file && a.sha256) {
+      const fp = path.isAbsolute(a.file) ? a.file : path.join(resourcesDir, a.file)
+      if (await pathExists(fp)) {
+        const buf = await fs.readFile(fp)
+        const got = createHash('sha256').update(buf).digest('hex')
+        if (got !== a.sha256) hashMismatch.push({ resource_id: a.resource_id, file: a.file, expected: a.sha256, actual: got })
+      }
+    }
+  }
+  report.provenance = {
+    exists: true, assets_total: assets.length,
+    schema_invalid: schemaInvalid, missing, hash_mismatch: hashMismatch,
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv)
   const resourcesDir = args.resources
@@ -392,19 +438,41 @@ async function main() {
   }
 
   const report = await scanResources(resourcesDir, args)
+  await checkProvenance(resourcesDir, report)
 
   if (args.json) {
     console.log(JSON.stringify(report, null, 2))
   } else {
     printReport(report)
+    // R3a:打印 provenance 结果
+    if (report.provenance) {
+      const p = report.provenance
+      console.log(`\n── ASSET_PROVENANCE.json`)
+      if (!p.exists) console.log(`   ⚠ 缺失: resources/ASSET_PROVENANCE.json`)
+      else {
+        console.log(`   assets_total: ${p.assets_total}`)
+        if (p.schema_invalid) {
+          console.log(`   ✗ schema_invalid:`)
+          for (const m of p.missing) console.log(`     - ${m.resource_id}: ${m.field}`)
+        }
+        if (p.hash_mismatch?.length) {
+          console.log(`   ✗ hash_mismatch:`)
+          for (const m of p.hash_mismatch) console.log(`     - ${m.resource_id}: ${m.file}`)
+        }
+        if (!p.schema_invalid && !p.hash_mismatch?.length) {
+          console.log(`   ✓ 全部 ${p.assets_total} 条资产登记完整,sha256 匹配`)
+        }
+      }
+    }
   }
 
   // 退出码:
-  //   0 - 全 ok,或 只有 placeholder / remote_preset(local 都齐)
-  //   1 - 有 missing 或 corrupt
-  //   2 - 路径等致命错误(已在上面 exit)
-  if (report.missing > 0 || report.corrupt > 0) {
-    process.exit(1)
+  //   0 - 全 ok,provenance 完整
+  //   1 - 有 missing/corrupt 或 provenance schema_invalid/hash_mismatch 或 strict 模式下有 placeholder/remote
+  //   2 - 路径等致命错误
+  if (report.missing > 0 || report.corrupt > 0) process.exit(1)
+  if (report.provenance) {
+    if (report.provenance.schema_invalid || (report.provenance.hash_mismatch?.length ?? 0) > 0) process.exit(1)
   }
   if (args.strict && (report.placeholder_count + report.remote_preset_count) > 0) {
     console.error(`--strict 模式下存在 placeholder/remote_preset,视为不通过`)

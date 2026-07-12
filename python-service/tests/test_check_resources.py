@@ -69,14 +69,17 @@ class TestCheckResources:
         assert voices_sec["remote_preset"] == voices_sec["total"]
 
     def test_avatars_correctly_marked_missing(self):
-        """avatars 本地文件不存在 → 必须 missing"""
+        """R3a:avatars manifest 已收缩到 0 个(无授权真人 blocker),所以 total=0 / missing=0,
+        而不是之前的 5 missing。这不是测试失败,是 R3a 后的预期状态。
+        若将来恢复任何 avatar,只要文件不存在就必须 missing ≥ 1,逻辑保持一致。"""
         code, out, _ = _run(["--json"])
         data = json.loads(out)
         avatars_sec = next((s for s in data["sections"] if s["schema"] == "avatars/manifest.json"), None)
         assert avatars_sec is not None
         assert avatars_sec["kind"] == "local_asset"
-        # 当前 5 个 avatar 都没 mp4 → 全部 missing
-        assert avatars_sec["missing"] >= 1
+        # R3a 收缩:total=0 / missing=0;文件缺失逻辑保持,只是当前 manifest 没有 item
+        assert avatars_sec["total"] == 0
+        assert avatars_sec["missing"] == 0
 
 
 if __name__ == "__main__":

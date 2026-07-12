@@ -1,61 +1,40 @@
 {
   "_schema_version": "1.0",
-  "_doc": "内置 BGM 库(第十章第8节)。file 是 mp3 路径,mood 决定情绪标签,tempo 是节奏(慢/中/快),duration_sec 用于参考。",
+  "_doc": "R3a: 内置 BGM 库收缩到 3 个 original 演示音轨(ffmpeg 生成 sine + tremolo),非真人音乐;真实音乐需用户授权素材后入库。",
   "bgm": [
     {
-      "id": "bgm_light_upbeat",
-      "name": "轻快节奏",
-      "mood": ["happy", "light"],
-      "tempo": "fast",
-      "duration_sec": 60,
-      "tags": ["短视频", "种草", "节奏"],
-      "file": "bgm_light_upbeat.mp3"
-    },
-    {
-      "id": "bgm_business_tech",
-      "name": "商务科技",
-      "mood": ["serious", "modern"],
-      "tempo": "medium",
-      "duration_sec": 90,
-      "tags": ["商务", "科技", "品牌"],
-      "file": "bgm_business_tech.mp3"
-    },
-    {
-      "id": "bgm_emotional_narrative",
-      "name": "情绪叙事",
-      "mood": ["touching", "story"],
+      "id": "bgm_demo_calm",
+      "name": "演示·平静",
+      "mood": ["calm", "demo"],
       "tempo": "slow",
-      "duration_sec": 120,
-      "tags": ["情感", "故事", "共鸣"],
-      "file": "bgm_emotional_narrative.mp3"
+      "duration_sec": 30,
+      "tags": ["演示", "平静", "课程"],
+      "file": "bgm_demo_calm.mp3",
+      "demo": true,
+      "source_type": "original"
     },
     {
-      "id": "bgm_ecom_promo",
-      "name": "电商促销",
-      "mood": ["energetic", "promo"],
+      "id": "bgm_demo_upbeat",
+      "name": "演示·轻快",
+      "mood": ["happy", "light", "demo"],
       "tempo": "fast",
       "duration_sec": 30,
-      "tags": ["电商", "促销", "紧迫"],
-      "file": "bgm_ecom_promo.mp3"
+      "tags": ["演示", "节奏", "活泼"],
+      "file": "bgm_demo_upbeat.mp3",
+      "demo": true,
+      "source_type": "original"
     },
     {
-      "id": "bgm_knowledge_course",
-      "name": "知识课程",
-      "mood": ["calm", "focused"],
-      "tempo": "slow",
-      "duration_sec": 180,
-      "tags": ["知识", "课程", "专注"],
-      "file": "bgm_knowledge_course.mp3"
-    },
-    {
-      "id": "bgm_lifestyle_warm",
-      "name": "温柔生活",
-      "mood": ["warm", "gentle"],
-      "tempo": "slow",
-      "duration_sec": 90,
-      "tags": ["生活", "种草", "温柔"],
-      "file": "bgm_lifestyle_warm.mp3"
+      "id": "bgm_demo_focused",
+      "name": "演示·专注",
+      "mood": ["calm", "focused", "demo"],
+      "tempo": "medium",
+      "duration_sec": 30,
+      "tags": ["演示", "专注", "知识"],
+      "file": "bgm_demo_focused.mp3",
+      "demo": true,
+      "source_type": "original"
     }
   ],
-  "_to_add": "建议 20-30 首,当前 6 个。补:紧张悬念 / 直播带货 / 工具测评。来源:爱给网 / 淘声网 / Pixabay Music(免费商用)"
+  "_to_add": "真实音乐(非 demo)需用户提供 user_authorized 或 redistributable_stock 授权素材,登记 ASSET_PROVENANCE.json 后入库"
 }
