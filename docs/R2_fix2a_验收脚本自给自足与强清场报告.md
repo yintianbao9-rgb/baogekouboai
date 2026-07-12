@@ -10,7 +10,7 @@
 
 | 结论 | 状态 |
 |------|------|
-| 打包产品主链路 | 通过(af83a91 + ec5515d + 本轮 7 次冷/热 smoke 全过) |
+| 打包产品主链路 | 通过(af83a91 + ec5515d + 本轮冷构建修复后 packaged smoke 通过) |
 | 自动验收脚本 smoke(**默认命令** `npm run smoke:packaged`) | **通过**(本轮修复:自建 evidence + run_id,无需 env) |
 | 自动验收脚本 smoke(包装 `zsh -lc`) | 通过 |
 | 故障注入 `FAIL_AFTER=health` | EXIT=99(非 0 故意),15888 空,无残留 |
@@ -46,7 +46,7 @@
 | U3 | 6 类必选测试 | PID / run_id / Renderer / jobs / 故障注入 / 临时目录 — 全 P0,缺一不可(共 43 条) |
 | U4 | console 统一 `console.ndjson` | 文件名 + 解析器(ndjson 流式读),不再用 `console.json` 数组 |
 | U5 | 报告全文据实纠正 | R2-fix2 报告 line 142-143 误述改为实测,本轮新写 R2-fix2a 报告 |
-| U6 | 冷构建验收放最前 | `npm run smoke:cold` = `rm -rf dist-electron/mac-arm64 && npm run smoke:packaged` |
+| U6 | 冷构建验收放最前 | `npm run smoke:cold` = `rm -rf dist-electron/mac-arm64 && npm run build:desktop && npm rebuild better-sqlite3 && npm run smoke:packaged -- --skip-build` |
 
 #### 第二轮 5 项(本轮实现)
 
@@ -64,8 +64,10 @@
 
 | # | 命令 | 期望 | 实测 |
 |---|------|------|------|
-| 0a | `rm -rf dist-electron/mac-arm64 && npm run build:desktop && npm run smoke:packaged` | EXIT=0(自动 build + 16 步) | ✅ EXIT=0(本轮准备阶段执行:`rm -rf` + `npm run build:desktop` + 默认 smoke 通过) |
+| 0a | `npm run smoke:cold` | EXIT=0(自动 build + ABI 修复 + 16 步) | ✅ 第二次执行 EXIT=0;冷构建后自动 `npm rebuild better-sqlite3`,再用 `--skip-build` smoke 通过 |
 | 0b | `lsof -nP -iTCP:15888 -sTCP:LISTEN`(0a 后) | 空 | ✅ 空 |
+
+补充：第一次冷构建在 `electron-builder` 完成后直接运行 smoke，因 `better-sqlite3` 为 Electron Node 121、当前 Node 需要 Node 127，实测退出 `13`。随后将 `npm rebuild better-sqlite3` 固定进 `smoke:cold`，第二次冷构建按上表 EXIT=0 通过。
 
 ### 2.2 主验收(对应 spec §5.2 / 任务书 line 39 4 项硬标准)
 
@@ -209,15 +211,15 @@ if (args.skipBuild) {
 
 | 结论 | 状态 |
 |------|------|
-| 打包产品主链路 | **通过**(af83a91 + ec5515d + 本轮 7 次 smoke 全过,FFmpeg path + temp userData + foreign port 保护 + 真实截图均生效) |
+| 打包产品主链路 | **通过**(af83a91 + ec5515d + 冷构建 ABI 修复后 packaged smoke 通过,FFmpeg path + temp userData + foreign port 保护 + 真实截图均生效) |
 | 自动验收脚本 | **通过**(默认命令 + 包装 + FAIL_AFTER + 4 个 CLI flag + 旧 evidence 拒绝 + cleanup-stale 三重验证全过;120/120 + 34/34 测试) |
 | 资源真实性 | **部分通过**(18 个真实素材缺失,待 R3;非 smoke 验收范围,禁止改写为通过) |
 
 ## 5. R3 待办
 
 - 接入真实素材 manifest 校验 + 占位资源降级 + 离线打包资源树
-- R2-fix2a 阶段发现的次要问题:
-  - `npm run build:desktop` 会 rebuild better-sqlite3 为 Node 121(给 Electron 用),smoke 前需 `npm rebuild better-sqlite3` 给 Node 用。可在 `smoke:cold` 脚本末尾加自动 rebuild。
+- R2-fix2a 阶段发现并已修复的问题:
+  - `npm run build:desktop` 会 rebuild better-sqlite3 为 Node 121(给 Electron 用);`smoke:cold` 现已自动执行 `npm rebuild better-sqlite3` 切回当前 Node ABI 后再 smoke。
   - 磁盘紧张(<3G)时冷构建风险高;`smoke:cold` 应先 `df -h` 检查。
 
 ## 6. 文件清单(本轮改动)

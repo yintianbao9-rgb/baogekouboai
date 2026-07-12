@@ -16,7 +16,7 @@
     "build:python-runtime": "bash scripts/build-python-runtime.sh",
     "build:desktop": "vite build && electron-builder --mac --arm64",
     "smoke:packaged": "node scripts/smoke-packaged.mjs",
-    "smoke:cold": "rm -rf dist-electron/mac-arm64 && npm run smoke:packaged",
+    "smoke:cold": "rm -rf dist-electron/mac-arm64 && npm run build:desktop && npm rebuild better-sqlite3 && npm run smoke:packaged -- --skip-build",
     "check:resources": "node scripts/check-resources.mjs"
   },
   "dependencies": {
