@@ -4,20 +4,32 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu, clipboard } = require(
 const path = require('path')
 const fs = require('fs')
 const { spawn, exec } = require('child_process')
+const net = require('net')
+const http = require('http')
 const Database = require('better-sqlite3')
+const { computePaths, buildRuntimeEnv } = require('./runtimePaths')
 
-// ─── 路径配置 ────────────────────────────────────
+// ─── 路径配置 (R2-A 契约模块) ────────────────────
 const isDev = !app.isPackaged
-const APP_ROOT = isDev ? path.join(__dirname, '..', '..') : path.join(process.resourcesPath, 'app.asar.unpacked', '..')
 const USER_DATA = app.getPath('userData')
-const PYTHON_MODULES_DIR = path.join(USER_DATA, 'python-modules')
-const PYTHON_PORT = 15888
+const RUNTIME_PATHS = computePaths({
+  isPackaged: app.isPackaged,
+  appRoot: isDev ? path.join(__dirname, '..', '..') : process.resourcesPath,
+  resourcesPath: isDev ? path.join(__dirname, '..', '..') : process.resourcesPath,
+  userData: USER_DATA,
+})
+// 兼容旧引用,R1/R2 切换期不要直接 rename
+const APP_ROOT = RUNTIME_PATHS.appRoot
+const PYTHON_MODULES_DIR = RUNTIME_PATHS.pythonModulesDir
+const PYTHON_PORT = RUNTIME_PATHS.pythonPort
 
 // ─── 全局状态 ────────────────────────────────────
 let mainWindow = null
 let db = null
 let pythonProcess = null
 let pythonReady = false
+let pythonOwnProcess = false // 标记是否是我们自己 spawn 的,退出时只杀自己的
+let pythonLastExit = { code: null, signal: null, stderrTail: '', when: 0 }
 
 // ─── 数据库初始化 ─────────────────────────────────
 function initDatabase() {
@@ -66,131 +78,167 @@ function initDatabase() {
   console.log('[DB] Database initialized:', dbPath)
 }
 
-// ─── Python 服务管理 ──────────────────────────────
+// ─── Python 服务管理 (R2-D §6.1-§6.3) ──────────
+// 路径都走 RUNTIME_PATHS;不允许从 userData/python-modules 启动。
 function getPythonModulesDir() {
-  // 开发模式：项目根目录下的 python-service/modules
-  if (isDev) return path.join(APP_ROOT, 'python-service', 'modules')
-  // 生产模式：用户数据目录下
-  return PYTHON_MODULES_DIR
+  return RUNTIME_PATHS.pythonModulesDir
 }
 
-function getPythonServerPath() {
-  if (isDev) return path.join(APP_ROOT, 'python-service', 'server.py')
-  return path.join(PYTHON_MODULES_DIR, 'server.py')
-}
-
-function getPythonVenv() {
-  if (isDev) return path.join(APP_ROOT, 'python-service', 'venv')
-  return path.join(PYTHON_MODULES_DIR, 'venv')
-}
-
-let _pythonRestartCount = 0
-
-async function startPythonService() {
-  return new Promise((resolve, reject) => {
-    if (pythonProcess) { resolve(true); return }
-
-    // 检查端口是否已被占用（说明已有服务在运行）
-    const net = require('net')
-    const tester = net.createConnection(PYTHON_PORT, '127.0.0.1')
-    tester.on('connect', () => {
-      tester.end()
-      pythonReady = true
-      console.log('[Python] 端口已占用，复用现有服务')
-      resolve(true)
-    })
-    tester.on('error', () => {
-      // 端口空闲，启动新服务
-      _spawnPython(resolve, reject)
-    })
+function _isPortBound(port, host = '127.0.0.1', timeoutMs = 800) {
+  return new Promise((resolve) => {
+    const tester = net.createConnection({ port, host })
+    let done = false
+    const finish = (v) => { if (!done) { done = true; resolve(v) } }
+    tester.setTimeout(timeoutMs)
+    tester.on('connect', () => { tester.end(); finish(true) })
+    tester.on('error', () => finish(false))
+    tester.on('timeout', () => { tester.destroy(); finish(false) })
   })
 }
 
-function _spawnPython(resolve, reject) {
-  const venvPython = path.join(getPythonVenv(), 'bin', 'python3')
-  const serverPath = getPythonServerPath()
+/**
+ * GET /health 后端口占用判断(R2-D §6.1):不仅要看端口是否 listen,还要看响应是否青羽签名。
+ * 陌生进程占 15888 → 拒绝(不允许复用,不允许杀进程),返回 structured rejection。
+ */
+async function _probeForeignHealth() {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port: PYTHON_PORT, path: '/health', timeout: 2000 },
+      (res) => {
+        let body = ''
+        res.on('data', (c) => body += c)
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(body)
+            const isQingyu = parsed && parsed.service === 'qingyu-python-service' && parsed.api_version === 1
+            resolve({ isQingyu, body: parsed })
+          } catch (e) {
+            resolve({ isQingyu: false, body: { raw: body } })
+          }
+        })
+      })
+    req.on('error', (e) => resolve({ isQingyu: false, body: { error: e.message } }))
+    req.on('timeout', () => { req.destroy(); resolve({ isQingyu: false, body: { error: 'timeout' } }) })
+  })
+}
 
-  if (!fs.existsSync(serverPath)) {
-    console.error('[Python] Server script not found at:', serverPath)
-    reject(new Error('Server script not found'))
-    return
+const START_TIMEOUT_MS = 30000
+
+async function startPythonService() {
+  if (pythonProcess) return true
+  if (pythonReady) return true
+
+  // Step 1: 端口是否被占
+  const portBound = await _isPortBound(PYTHON_PORT)
+  if (portBound) {
+    // 占用 → 必须 GET /health 确认是青羽服务
+    const probe = await _probeForeignHealth()
+    if (probe.isQingyu) {
+      pythonReady = true
+      pythonOwnProcess = false
+      console.log(`[Python] 端口 ${PYTHON_PORT} 已被外部青羽服务占用,复用之`)
+      return true
+    }
+    const err = new Error(
+      `端口 ${PYTHON_PORT} 被陌生进程占用,但 /health 未返回青羽签名: ${JSON.stringify(probe.body)}`
+    )
+    err.code = 'E_PORT_FOREIGN_SERVICE'
+    console.error('[Python] 拒绝复用陌生服务:', err.message)
+    throw err
   }
 
-  const python = fs.existsSync(venvPython) ? venvPython : 'python3'
-  console.log('[Python] Starting with:', python, serverPath)
+  return _spawnPython()
+}
 
-  try {
-    pythonProcess = spawn(python, [serverPath, '--port', String(PYTHON_PORT)], {
-      env: { ...process.env, PYTHON_MODULES_DIR: getPythonModulesDir() }
-    })
-
-    let started = false
-    const checkReady = () => {
-      if (started) return
-      // 轮询检查端口是否已监听（比字符串匹配更可靠）
-      const tester = require('net').createConnection(PYTHON_PORT, '127.0.0.1')
-      tester.on('connect', () => {
-        tester.end()
-        started = true
-        pythonReady = true
-        console.log('[Python] Service ready on port', PYTHON_PORT)
-        resolve(true)
-      })
-      tester.on('error', () => {
-        setTimeout(checkReady, 500)
-      })
+function _spawnPython() {
+  return new Promise((resolve, reject) => {
+    let cmd, args
+    if (isDev) {
+      cmd = RUNTIME_PATHS.devPythonExecutable
+      if (!fs.existsSync(cmd)) cmd = 'python3'
+      args = [RUNTIME_PATHS.pythonServerScript, '--host', '127.0.0.1', '--port', String(PYTHON_PORT)]
+    } else {
+      cmd = RUNTIME_PATHS.pythonRuntimeExecutable
+      if (!cmd || !fs.existsSync(cmd)) {
+        return reject(new Error(
+          `[Python] 生产 runtime 不可用: ${cmd || 'null'}。请重新打包(build:python-runtime + build:desktop)。`,
+        ))
+      }
+      args = ['--host', '127.0.0.1', '--port', String(PYTHON_PORT)]
     }
 
-    pythonProcess.stdout.on('data', (data) => {
+    const env = buildRuntimeEnv(RUNTIME_PATHS)
+    console.log(`[Python] spawn ${cmd} ${args.join(' ')}`)
+    console.log(`[Python] PYTHON_MODULES_DIR=${env.PYTHON_MODULES_DIR}`)
+
+    let proc
+    try {
+      proc = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (e) {
+      return reject(new Error(`[Python] spawn 失败: ${e.message}`))
+    }
+    pythonProcess = proc
+    pythonOwnProcess = true
+    pythonLastExit = { code: null, signal: null, stderrTail: '', when: 0 }
+    let stderrBuf = ''
+    let started = false
+
+    const settle = (fn, value) => {
+      if (started) return
+      started = true
+      fn(value)
+    }
+
+    proc.stdout.on('data', (data) => {
       process.stdout.write('[Python] ' + data)
       if (!started && data.toString().includes('Uvicorn running')) {
-        started = true; pythonReady = true; resolve(true)
+        pythonReady = true
+        settle(resolve, true)
       }
     })
-    pythonProcess.stderr.on('data', (data) => {
-      process.stderr.write('[Python] ' + data)
+    proc.stderr.on('data', (data) => {
+      const s = data.toString()
+      process.stderr.write('[Python] ' + s)
+      stderrBuf = (stderrBuf + s).slice(-2000)
     })
-    pythonProcess.on('error', (err) => {
+    proc.on('error', (err) => {
       console.error('[Python] Process error:', err.message)
-      pythonProcess = null
-      pythonReady = false
-      reject(err)
+      pythonLastExit = { code: null, signal: null, stderrTail: stderrBuf, when: Date.now() }
+      if (pythonProcess === proc) { pythonProcess = null; pythonReady = false }
+      settle(reject, err)
     })
-    pythonProcess.on('close', (code) => {
-      pythonProcess = null
-      pythonReady = false
-      console.log('[Python] Process exited with code', code)
-      // 非正常退出时重试（最多 3 次）
-      if (code !== 0 && code !== null) {
-        _pythonRestartCount = (_pythonRestartCount || 0) + 1
-        if (_pythonRestartCount <= 3) {
-          console.log(`[Python] Restarting in 5s... (attempt ${_pythonRestartCount}/3)`)
-          setTimeout(() => startPythonService().catch(() => {}), 5000)
-        } else {
-          console.error('[Python] Max restart attempts reached. Please check logs.')
-        }
-      }
+    proc.on('close', (code, signal) => {
+      const wasOurs = pythonProcess === proc
+      if (wasOurs) { pythonProcess = null; pythonReady = false }
+      pythonLastExit = { code, signal, stderrTail: stderrBuf, when: Date.now() }
+      console.log(`[Python] Process closed: code=${code} signal=${signal}`)
+      // 没起来就 settle reject
+      settle(reject, new Error(
+        `[Python] 进程退出: code=${code} signal=${signal}; stderr 末尾: ${stderrBuf.slice(-300)}`,
+      ))
     })
 
-    // 启动后立即开始轮询端口
-    setTimeout(checkReady, 1000)
-    // 最多等 30 秒
+    // 30 秒严格超时 - R2-D §6.3: 超时必须 reject,禁止假设 ready
     setTimeout(() => {
-      if (!started) {
-        started = true
-        pythonReady = true
-        console.warn('[Python] Port check timed out, assuming ready')
-        resolve(true)
-      }
-    }, 30000)
-  } catch (err) {
-    console.error('[Python] Failed to start:', err.message)
-    reject(err)
-  }
+      if (started) return
+      console.error(`[Python] 启动超过 ${START_TIMEOUT_MS / 1000}s 未 ready,丢弃(避免假成功)`)
+      try { proc.kill('SIGKILL') } catch {}
+      settle(reject, new Error(
+        `[Python] 启动超时 (${START_TIMEOUT_MS / 1000}s),stderr 末尾: ${stderrBuf.slice(-300)}`,
+      ))
+    }, START_TIMEOUT_MS)
+  })
 }
 
 function stopPythonService() {
-  if (pythonProcess) { pythonProcess.kill(); pythonProcess = null; pythonReady = false }
+  if (pythonProcess) {
+    try { pythonProcess.kill('SIGTERM') } catch {}
+    setTimeout(() => {
+      if (pythonProcess) { try { pythonProcess.kill('SIGKILL') } catch {} }
+    }, 3000)
+    pythonProcess = null
+    pythonReady = false
+    pythonOwnProcess = false
+  }
 }
 
 async function callPythonModule(moduleName, functionName, params = {}) {
@@ -220,15 +268,12 @@ async function callPythonModule(moduleName, functionName, params = {}) {
   }
 }
 
-// ─── FFmpeg 工具 ──────────────────────────────────
+// ─── FFmpeg 工具 (R2-A 契约:dev=null,packaged=resourcesPath/ffmpeg/bin/*) ──
 function getFfmpegPath() {
-  if (isDev) return 'ffmpeg'
-  return path.join(process.resourcesPath, 'ffmpeg', 'bin', 'ffmpeg')
+  return RUNTIME_PATHS.ffmpeg || 'ffmpeg' // dev fallback 到 PATH
 }
-
 function getFfprobePath() {
-  if (isDev) return 'ffprobe'
-  return path.join(process.resourcesPath, 'ffmpeg', 'bin', 'ffprobe')
+  return RUNTIME_PATHS.ffprobe || 'ffprobe' // dev fallback 到 PATH
 }
 
 function runFfmpeg(args, onProgress) {
@@ -314,7 +359,8 @@ function registerAllIpc() {
       'cover-templates'
     ])
     if (!allowed.has(type)) throw new Error(`Unsupported resource type: ${type}`)
-    const dir = path.join(APP_ROOT, 'resources', type)
+    // R2-A:resourcesDir 由契约模块给出,dev = appRoot/resources,packaged = resourcesPath/resources
+    const dir = path.join(RUNTIME_PATHS.resourcesDir, type)
     const manifestPath = path.join(dir, 'manifest.json')
     if (!fs.existsSync(manifestPath)) return { type, dir, items: [] }
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))
@@ -833,22 +879,31 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null })
 }
 
-// ─── 逐字稿服务 ──────────────────────────────────
-function startTranscriberService() {
-  const { spawn } = require('child_process')
-  const scriptDir = require('path').join(require('os').homedir(), '.openclaw', 'workspace', 'scripts')
-  const proc = spawn('python3', ['transcriber_web.py'], { cwd: scriptDir })
-  proc.stderr.on('data', d => {}) // 静默
-  proc.on('error', () => {})
-}
-
-// ─── 应用生命周期 ─────────────────────────────────
+// ─── 应用生命周期 (R2-D:不再自动启 transcriber_web.py) ────────
 app.whenReady().then(async () => {
   initDatabase()
   registerAllIpc()
-  createWindow()
-  startPythonService().catch(() => {})
-  startTranscriberService()
+  // 不再静默启动 window;先尝试拉起 Python,失败时显示错误对话框
+  try {
+    await startPythonService()
+    createWindow()
+  } catch (e) {
+    console.error('[Python] 启动失败:', e.message)
+    pythonLastExit = pythonLastExit || {}
+    const detail = pythonLastExit.stderrTail || e.message || '未知错误'
+    // 没有 pythonReady,UI 不能开
+    dialog.showErrorBox(
+      '后端启动失败',
+      `Python 子进程未就绪,应用无法启动。\n\n` +
+      `可能原因:\n` +
+      `  1. 端口 ${PYTHON_PORT} 被陌生服务占用(/health 签名不匹配)\n` +
+      `  2. PyInstaller runtime 缺失或损坏\n` +
+      `  3. ffmpeg/ffprobe 不在资源目录\n\n` +
+      `详情: ${detail}`,
+    )
+    app.quit()
+    return
+  }
 
   app.on('activate', () => { if (!mainWindow) createWindow() })
 })
@@ -858,6 +913,10 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
-  stopPythonService()
+  // R2-D §6.3:退出时终止自己启动的子进程(不杀非自启的)
+  if (pythonOwnProcess && pythonProcess) {
+    try { pythonProcess.kill('SIGTERM') } catch {}
+  }
+  try { stopPythonService() } catch {}
   if (db) db.close()
 })

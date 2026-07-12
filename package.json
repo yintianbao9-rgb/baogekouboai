@@ -12,7 +12,11 @@
     "test:frontend": "vitest run",
     "test": "npm run test:frontend",
     "python:install": "cd python-service && python3 -m venv venv && source venv/bin/activate && pip install -r requirements.txt",
-    "python:start": "cd python-service && source venv/bin/activate && python server.py"
+    "python:start": "cd python-service && source venv/bin/activate && python server.py",
+    "build:python-runtime": "bash scripts/build-python-runtime.sh",
+    "build:desktop": "vite build && electron-builder --mac --x64 --arm64",
+    "smoke:packaged": "node scripts/smoke-packaged.mjs",
+    "check:resources": "node scripts/check-resources.mjs"
   },
   "dependencies": {
     "axios": "^1.6.2",
@@ -51,6 +55,10 @@
     ],
     "extraResources": [
       {
+        "from": ".build/python-runtime/qingyu-python-service",
+        "to": "python-runtime/qingyu-python-service"
+      },
+      {
         "from": "python-service/modules",
         "to": "python-service/modules",
         "filter": [
@@ -58,16 +66,12 @@
         ]
       },
       {
-        "from": "python-service/server.py",
-        "to": "python-service/server.py"
+        "from": "resources",
+        "to": "resources"
       },
       {
-        "from": "python-service/requirements.txt",
-        "to": "python-service/requirements.txt"
-      },
-      {
-        "from": "python-service/venv/bin/python3",
-        "to": "python-service/venv/bin/python3"
+        "from": ".build/ffmpeg/bin",
+        "to": "ffmpeg/bin"
       }
     ]
   }

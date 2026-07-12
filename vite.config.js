@@ -25,7 +25,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: false,
-    include: ['src/**/*.test.{js,mjs}'],
+    // R2-A: 加上 electron/main/ 下的契约测试(.mjs 用 vitest ESM 模式)
+    include: ['src/**/*.test.{js,mjs}', 'electron/main/**/*.test.{js,mjs}'],
     setupFiles: ['src/test/setup.js'],
   }
 })

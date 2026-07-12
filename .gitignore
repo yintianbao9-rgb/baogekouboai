@@ -19,6 +19,9 @@ out/
 *.AppImage
 *.snap
 
+# ===== R2 构建产物(临时构建;不进入 git)=====
+.build/
+
 # ===== 运行时数据（含 API key / 用户数据 / 任务历史）=====
 *.db
 *.db-shm

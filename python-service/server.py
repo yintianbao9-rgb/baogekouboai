@@ -16,6 +16,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import uvicorn
 
@@ -176,6 +177,43 @@ async def queue_status(task_id: str):
         raise HTTPException(500, f"Error: {str(e)}")
 
 
+@app.post("/queue/cancel/{task_id}")
+async def queue_cancel(task_id: str, request: Request):
+    """请求取消任务(已 ended 的会失败)"""
+    try:
+        from apiQueueModule import cancel_job
+        body = {}
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        return cancel_job(task_id, reason=body.get("reason", "用户取消"))
+    except Exception as e:
+        logger.error(f"[queue] cancel: {e}")
+        raise HTTPException(500, f"Error: {str(e)}")
+
+
+@app.post("/queue/expire-stale")
+async def queue_expire(max_hours: int = 24):
+    """清理超时任务(管理用)"""
+    try:
+        from apiQueueModule import expire_old_jobs
+        return expire_old_jobs(max_hours=max_hours)
+    except Exception as e:
+        logger.error(f"[queue] expire: {e}")
+        raise HTTPException(500, f"Error: {str(e)}")
+
+
+@app.get("/queue/progress-stage")
+async def queue_progress_stage(progress: int):
+    """根据进度返回阶段描述(前端进度条分段显示)"""
+    try:
+        from apiQueueModule import _progress_stage
+        return {"progress": progress, "stage": _progress_stage(progress)}
+    except Exception as e:
+        raise HTTPException(500, f"Error: {str(e)}")
+
+
 @app.get("/queue/list")
 async def queue_list(user_id: str = None, limit: int = 20):
     """列出用户任务"""
@@ -216,9 +254,16 @@ async def payment_create(req: CallRequest):
 
 @app.get("/health")
 async def health():
-    """健康检查"""
+    """健康检查 - R2-D §6.1: 必须返回青羽服务签名,否则其它进程占端口会被误认。"""
     modules = [f.stem for f in MODULES_DIR.glob("*.py") if not f.name.startswith("_")]
-    return {"status": "ready", "modules": modules}
+    return {
+        "status": "ready",
+        "service": "qingyu-python-service",
+        "api_version": 1,
+        "modules": modules,
+        "runtime": "embedded" if getattr(sys, "frozen", False) else "dev",
+        "modules_dir": str(MODULES_DIR),
+    }
 
 
 @app.get("/modules")
@@ -230,6 +275,19 @@ async def list_modules():
             continue
         modules.append({"name": f.stem, "path": str(f)})
     return modules
+
+
+@app.get("/media")
+async def serve_media(path: str):
+    """本地开发预览生成的音频/视频文件。仅绑定 127.0.0.1 使用。"""
+    if not path:
+        raise HTTPException(400, "path 不能为空")
+    file_path = Path(path).expanduser().resolve()
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(404, f"文件不存在: {file_path}")
+    if file_path.suffix.lower() not in {".mp3", ".wav", ".m4a", ".aac", ".mp4", ".mov", ".webm"}:
+        raise HTTPException(403, "不支持预览该文件类型")
+    return FileResponse(str(file_path))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,25 @@
+# R2-B 桌面 runtime 依赖(打包进 .app/.dmg)
+#
+# 与 requirements.txt 的关系:requirements.txt 是开发依赖全集,本文件是
+# 桌面主线必须依赖(精简,目标 runtime < 350MB)。
+#
+# 禁止列入:torch/funasr/modelscope/transformers/scipy/sklearn 等重依赖;
+# 可选 Provider 缺依赖时必须返回 "engine not installed",不能整体启动失败。
+
+# ── Web 框架 (server.py 直接 import) ──
+fastapi>=0.104.0
+uvicorn>=0.24.0
+pydantic>=2.5.0
+python-multipart>=0.0.9
+
+# ── 实用工具 ──
+requests>=2.31.0
+mutagen>=1.47.0
+numpy>=1.24.0
+yt-dlp>=2025.6.9
+
+# ── Provider SDK(按需,缺依赖时模块自检失败) ──
+dashscope>=1.20.0
+# volcengineDhModule / humanModule 走 REST requests,不需要单独的 volcengine SDK
+# volcengine-python-sdk-mas 在 PyPI 上不存在;真要用火山 SDK 再单独加
+# volcengine>=1.0.0
