@@ -880,29 +880,56 @@ async function composeVideo(config) {
   return { outputFile: args[args.length - 2] }
 }
 
-// ─── Smoke 证据钩子 (R2-fix2 §4) ──────────────────────────
+// ─── Smoke 证据钩子 (R2-fix2 §4 + R2-fix2a) ──────────────────────────
 // 仅在 process.env.QINGYU_SMOKE_EVIDENCE_DIR 存在时启用,不影响正式运行。
 // did-finish-load 后用真实 BrowserWindow.webContents.capturePage() 写 PNG + marker + JSON;
-// did-fail-load / render-process-gone 写失败证据。
-// R2-fix2 补丁:did-finish-load 触发时 Vue 还没 mount,此时截图是空白底色;
-// 所以先轮询 executeJavaScript 直到 body 至少 3 个子元素(Vue app 真正挂载完成)再 capturePage。
+// did-fail-load / render-process-gone 写失败证据;
+// console-message error 级 append 到 console.ndjson,白名单阻断由 smoke 端 checkConsoleErrors 做。
+// R2-fix2a:
+//   - 读 QINGYU_SMOKE_RUN_ID,写 marker/PNG/JSON 时含 run_id
+//   - 启用时立即 writeFileSync 创建 0 字节 console.ndjson(钩子检测点)
+//   - 监听 console-message,error 级 append 到 console.ndjson
 function _installSmokeEvidenceHook(win) {
   const dir = process.env.QINGYU_SMOKE_EVIDENCE_DIR
+  const runId = process.env.QINGYU_SMOKE_RUN_ID || null
   if (!dir || !win) return  // 正式运行直接 return,不挂监听
   try { fs.mkdirSync(dir, { recursive: true }) } catch {}
 
   const markerPath = path.join(dir, 'app-loaded.marker')
   const pngPath = path.join(dir, 'app-home.png')
   const metaPath = path.join(dir, 'renderer.json')
+  const consoleNdjsonPath = path.join(dir, 'console.ndjson')
+
+  // R2-fix2a U10:立即创建 0 字节 console.ndjson,smoke 检测文件存在即视为钩子生效
+  try {
+    fs.writeFileSync(consoleNdjsonPath, '')
+  } catch (e) {
+    console.error(`[Init] smoke 创建空 console.ndjson 失败: ${e.message}`)
+  }
+
+  // R2-fix2a:console-message 监听(error 级 append 到 ndjson)
+  let consoleErrorCount = 0
+  win.webContents.on('console-message', (_e, level, message, line, source) => {
+    // level: 0=verbose 1=info 2=warning 3=error
+    if (level !== 3) return  // 只录 error
+    consoleErrorCount++
+    const entry = {
+      run_id: runId, level, message, line, source,
+      when: new Date().toISOString(),
+    }
+    try { fs.appendFileSync(consoleNdjsonPath, JSON.stringify(entry) + '\n') } catch {}
+  })
 
   const writeFailure = (reason) => {
     const payload = {
       status: 'failed', reason, when: new Date().toISOString(),
+      run_id: runId,
       url: win.webContents.getURL(), title: win.getTitle(),
       width: win.getBounds().width, height: win.getBounds().height,
+      console_error_count: consoleErrorCount,
     }
     try { fs.writeFileSync(metaPath, JSON.stringify(payload, null, 2)) } catch {}
-    try { fs.writeFileSync(markerPath, JSON.stringify({ status: 'failed', reason }, null, 2)) } catch {}
+    try { fs.writeFileSync(markerPath, JSON.stringify({ status: 'failed', reason, run_id: runId }, null, 2)) } catch {}
   }
 
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {
@@ -949,14 +976,16 @@ function _installSmokeEvidenceHook(win) {
       fs.writeFileSync(pngPath, buf)
       const meta = {
         status: 'ok', did_finish_load: true,
+        run_id: runId,
         dom_children: domChildren,
         url: win.webContents.getURL(), title: win.getTitle(),
         width: win.getBounds().width, height: win.getBounds().height,
         png_bytes: buf.length, when: new Date().toISOString(),
+        console_error_count: consoleErrorCount,
       }
       fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
-      fs.writeFileSync(markerPath, JSON.stringify({ status: 'ok' }, null, 2))
-      console.log(`[Init] smoke 证据写入 ${dir} (#app.children=${domChildren}, png=${buf.length}B)`)
+      fs.writeFileSync(markerPath, JSON.stringify({ status: 'ok', run_id: runId }, null, 2))
+      console.log(`[Init] smoke 证据写入 ${dir} (run_id=${runId}, #app.children=${domChildren}, png=${buf.length}B)`)
     } catch (e) {
       writeFailure(`capturePage 失败: ${e.message}`)
     }

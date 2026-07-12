@@ -40,6 +40,25 @@ import http from 'node:http'
 import net from 'node:net'
 import zlib from 'node:zlib'
 
+import {
+  generateRunId,
+  writeOwnerMarker,
+  readOwnerMarker,
+  isOwnerPidAlive,
+  classifyStaleDirs,
+  removeSafeStaleDirs,
+  isPortBusy,
+  getPortListenerPids,
+  readJobsCount,
+  parseConsoleNdjson,
+  checkConsoleErrors,
+  detectStaleTmpdirs,
+  removeRecordedTmpdirs,
+  defaultEvidenceDir,
+  PreflightError,
+  MIN_STALE_AGE_MS,
+} from './smoke-packaged-preflight.mjs'
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = path.resolve(__dirname, '..')
 
@@ -59,17 +78,35 @@ const EXIT = {
   SUBPROC_LEAK: 11,
   FOREIGN_BYPASS: 12,
   USERDATA_LEAK: 13,
+  CLEANUP_FAIL: 14,
   FATAL: 99,
+}
+
+// ── PreflightError → SmokeStageError 映射(U10) ──────────
+const PREFLIGHT_TO_SMOKE = {
+  APP_NOT_FOUND: EXIT.APP_NOT_FOUND,
+  BUILD_FAILED: EXIT.APP_NOT_FOUND,
+  PORT_BUSY: EXIT.PORT_BUSY,
+  STALE_CLEANUP_FAIL: EXIT.CLEANUP_FAIL,
+  MARKER_INVALID: EXIT.CLEANUP_FAIL,
+  JOBS_READ_FAIL: EXIT.USERDATA_LEAK,
+  CONSOLE_PARSE_FAIL: EXIT.FATAL,
+}
+function convertPreflightError(e) {
+  if (!(e instanceof PreflightError)) throw e
+  const code = PREFLIGHT_TO_SMOKE[e.code] ?? EXIT.FATAL
+  return new SmokeStageError(code, `[preflight] ${e.reason}`, e.details)
 }
 
 // ── 阶段异常类(P0-2 §2.1) ──────────────────────────
 // 替代散落 process.exit(EXIT.X);统一在 main() 的 try/catch 捕获,
 // 由 finally 清理子进程与临时目录。
 class SmokeStageError extends Error {
-  constructor(code, message) {
+  constructor(code, message, details = null) {
     super(message)
     this.code = code
     this.name = 'SmokeStageError'
+    this.details = details
   }
 }
 
@@ -91,7 +128,10 @@ function parseArgs(argv) {
     port: 15888,
     userData: null,
     timeoutMs: 60000,
-    keep: false,
+    keep: false,              // U7:userData 默认删,--keep 才保留
+    cleanEvidence: false,     // U7:evidence 默认留,--clean-evidence 才删
+    skipBuild: false,         // U11:--skip-build 不自动 build
+    cleanupStale: false,      // U2:--cleanup-stale 启动时清 stale tmpdir
     skipForeignTest: false,
   }
   for (let i = 2; i < argv.length; i++) {
@@ -101,9 +141,12 @@ function parseArgs(argv) {
     else if (a === '--user-data') args.userData = argv[++i]
     else if (a === '--timeout-ms') args.timeoutMs = parseInt(argv[++i], 10) * 1000
     else if (a === '--keep') args.keep = true
+    else if (a === '--clean-evidence') args.cleanEvidence = true
+    else if (a === '--skip-build') args.skipBuild = true
+    else if (a === '--cleanup-stale') args.cleanupStale = true
     else if (a === '--skip-foreign') args.skipForeignTest = true
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: node scripts/smoke-packaged.mjs [--app PATH] [--port N] [--timeout-ms S] [--keep] [--skip-foreign]')
+      console.log('Usage: node scripts/smoke-packaged.mjs [--app PATH] [--port N] [--timeout-ms S] [--keep] [--clean-evidence] [--skip-build] [--cleanup-stale] [--skip-foreign]')
       process.exit(0)
     }
   }
@@ -125,8 +168,7 @@ async function isPortFree(port, host = '127.0.0.1') {
 
 async function ensurePortFree(port) {
   if (!(await isPortFree(port))) {
-    console.error(`[smoke] ✗ 端口 ${port} 已被占用`)
-    process.exit(EXIT.PORT_BUSY)
+    throw new SmokeStageError(EXIT.PORT_BUSY, `端口 ${port} 已被占用`)
   }
   // 也确保 5173 空闲(开发用,packaged 不需要,但 §2.1 要求)
   if (!(await isPortFree(5173))) {
@@ -149,6 +191,34 @@ async function findApp(argApp) {
   const macArm = path.join(distDir, 'mac-arm64', '宝哥智能体.app')
   if (fs.existsSync(macArm)) return macArm
   return null
+}
+
+// ── preflight:自动 build ────────────────────────────────
+// 缺 .app 时默认自动 build:desktop;若 --skip-build 则抛 APP_NOT_FOUND(U11)
+async function preflightBuildIfNeeded(args) {
+  const appPath = await findApp(args.app)
+  if (appPath) return appPath
+  if (args.skipBuild) {
+    throw new PreflightError('APP_NOT_FOUND',
+      `--skip-build 模式下找不到 .app(${path.join(PROJECT_ROOT, 'dist-electron')})`)
+  }
+  console.log('[smoke] 找不到 .app,自动执行 npm run build:desktop ...')
+  try {
+    execSync('npm run build:desktop', {
+      cwd: PROJECT_ROOT,
+      stdio: 'inherit',
+      env: process.env,
+    })
+  } catch (e) {
+    throw new PreflightError('BUILD_FAILED',
+      `npm run build:desktop 失败: ${e.message}`)
+  }
+  const after = await findApp(args.app)
+  if (!after) {
+    throw new PreflightError('APP_NOT_FOUND',
+      `build 后仍未找到 .app(${path.join(PROJECT_ROOT, 'dist-electron')})`)
+  }
+  return after
 }
 
 // ── 工具:HTTP 客户端 ───────────────────────────────
@@ -284,15 +354,16 @@ function bundleFfmpeg(appPath) {
 }
 
 // ── P0-4 smoke 侧:等待 main.js 钩子写出的 marker + 检查非白屏 ───
-// §4.3.1:env 不存在直接 throw;轮询 marker 文件;检查 PNG 大小与非白。
-async function waitForRenderer(evidenceDir, timeoutMs = 15000) {
+// R2-fix2a:env 不存在时 smoke 自建(无需手动);同时校验 run_id 匹配,console.ndjson 解析白名单
+async function waitForRenderer(evidenceDir, timeoutMs = 15000, runId = null) {
   if (!evidenceDir) {
     throw new SmokeStageError(EXIT.NO_WINDOW,
-      'QINGYU_SMOKE_EVIDENCE_DIR 未设置,无法做 Renderer 证据')
+      'evidenceDir 缺失,无法做 Renderer 证据(本轮 smoke 应自建目录)')
   }
   const markerPath = path.join(evidenceDir, 'app-loaded.marker')
   const metaPath = path.join(evidenceDir, 'renderer.json')
   const pngPath = path.join(evidenceDir, 'app-home.png')
+  const consoleNdjsonPath = path.join(evidenceDir, 'console.ndjson')
   const deadline = Date.now() + timeoutMs
   let marker = null
   while (Date.now() < deadline) {
@@ -311,6 +382,11 @@ async function waitForRenderer(evidenceDir, timeoutMs = 15000) {
     throw new SmokeStageError(EXIT.NO_WINDOW,
       `marker.status=${marker.status} reason=${marker.reason || 'n/a'}`)
   }
+  // R2-fix2a:校验 marker.run_id 与本轮 run_id 匹配(防复用旧 evidence)
+  if (runId && marker.run_id && marker.run_id !== runId) {
+    throw new SmokeStageError(EXIT.NO_WINDOW,
+      `marker.run_id=${marker.run_id} 与本轮 run_id=${runId} 不匹配(疑似复用旧 evidence)`)
+  }
   if (!fs.existsSync(metaPath)) {
     throw new SmokeStageError(EXIT.NO_WINDOW, `renderer.json 不存在: ${metaPath}`)
   }
@@ -324,7 +400,22 @@ async function waitForRenderer(evidenceDir, timeoutMs = 15000) {
       `app-home.png 仅 ${pngStat.size} bytes,Renderer 可能未渲染`)
   }
   checkPngNotBlank(pngPath)
-  return { meta, pngBytes: pngStat.size }
+
+  // R2-fix2a:console.ndjson 解析 + 白名单阻断
+  const consoleEntries = await parseConsoleNdjson(consoleNdjsonPath)
+  const { total: consoleErrTotal, blocking: consoleBlocking } = checkConsoleErrors(consoleEntries)
+  if (consoleBlocking.length > 0) {
+    throw new SmokeStageError(EXIT.NO_WINDOW,
+      `console.ndjson 有 ${consoleBlocking.length} 条非白名单 error:\n` +
+      consoleBlocking.map(e => `  - ${(e.message || '').slice(0, 200)}`).join('\n'))
+  }
+  // 把 console 统计写回 renderer.json(若 meta 缺)
+  if (typeof meta.console_error_count !== 'number') {
+    meta.console_error_count = consoleErrTotal
+    try { fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2)) } catch {}
+  }
+
+  return { meta, pngBytes: pngStat.size, consoleErrTotal, consoleBlocking: consoleBlocking.length }
 }
 
 // §4.3.2:纯 Node 解析 PNG。校验 magic + IHDR + 拼接 IDAT + zlib 解压 +
@@ -455,24 +546,17 @@ async function snapshotFormalUserData() {
     qingyuDb: { exists: false, mtime: null, size: null },
     log:      { exists: false, mtime: null },
   }
-  // jobs.db(P0-3 §3.3:强校验)
+  // jobs.db(P0-3 §3.3 + 任务书 line 20:better-sqlite3 替代 sqlite3 CLI)
   const jobsPath = path.join(formal, 'jobs.db')
   if (fs.existsSync(jobsPath)) {
     const st = fs.statSync(jobsPath)
     snap.jobsDb = { exists: true, mtime: st.mtimeMs, size: st.size, count: null }
     try {
-      const out = execSync(
-        `sqlite3 -readonly -separator '|' "${jobsPath}" "SELECT COUNT(*) FROM jobs;"`,
-        { encoding: 'utf-8' }
-      ).trim()
-      const n = parseInt(out, 10)
-      if (!Number.isFinite(n)) {
-        throw new SmokeStageError(EXIT.FATAL, `jobs.db COUNT(*) 不是数字: "${out}"`)
-      }
-      snap.jobsDb.count = n
+      const r = readJobsCount(jobsPath)  // U10:只抛 PreflightError
+      snap.jobsDb.count = r.count
     } catch (e) {
-      if (e instanceof SmokeStageError) throw e
-      throw new SmokeStageError(EXIT.FATAL, `jobs.db 不可读: ${e.message}`)
+      if (e instanceof PreflightError) throw convertPreflightError(e)
+      throw e
     }
   }
   // qingyu.db
@@ -546,19 +630,46 @@ async function runSmokeStages(ctx, args) {
   // §2.1 确认端口空闲
   await ensurePortFree(args.port)
 
-  // 找 .app
-  const appPath = await findApp(args.app)
-  if (!appPath) {
-    throw new SmokeStageError(EXIT.APP_NOT_FOUND, '找不到 .app;请先 npm run build:desktop 或用 --app 指定')
-  }
+  // 找 .app(自动 build / --skip-build)
+  const appPath = await preflightBuildIfNeeded(args)
   ctx.appPath = appPath
   console.log(`[smoke] App: ${appPath}`)
 
-  // 临时 userData
+  // ── evidence 目录自建(U1 / 任务书 line 13 / line 39) ───────────
+  // 默认使用 output/playwright/r2-fix2/<run_id>/;
+  // 若调用方已设 QINGYU_SMOKE_EVIDENCE_DIR 则尊重(但 run_id 必须新生成并比对 marker)。
+  let evidenceDir = process.env.QINGYU_SMOKE_EVIDENCE_DIR
+  if (evidenceDir) {
+    // 调用方显式指定 → 不自动建,但仍生成 run_id 写入 env,marker.run_id 必须匹配本轮
+    ctx.evidenceDir = evidenceDir
+    fs.mkdirSync(evidenceDir, { recursive: true })
+    // 若已有 marker.run_id,确认它与新 run_id 不同(本轮拒绝旧 marker)
+    const oldMarker = readOwnerMarker(evidenceDir)
+    if (oldMarker.valid) {
+      // 已存在合法 marker 但 run_id 未知 → 视为旧 evidence,smoke 失败
+      throw new SmokeStageError(EXIT.NO_WINDOW,
+        `evidence 目录 ${evidenceDir} 已有合法 marker(${oldMarker.marker.run_id});` +
+        `请使用新目录或删除旧 marker 后重跑`)
+    }
+  } else {
+    const { runId, dir } = defaultEvidenceDir(PROJECT_ROOT)
+    evidenceDir = dir
+    ctx.evidenceDir = dir
+    ctx.runId = runId
+    console.log(`[smoke] evidence: ${evidenceDir} (run_id=${runId})`)
+  }
+  // run_id 必须有(用于 main.js 钩子)
+  if (!ctx.runId) ctx.runId = generateRunId()
+
+  // 临时 userData + ownership marker(U2:三个 userData 目录都写 marker)
   const userData = args.userData
     || (await fsp.mkdtemp(path.join(os.tmpdir(), 'qingyu-r2fix1-userdata-')))
   await fsp.mkdir(userData, { recursive: true })
   ctx.userData = userData
+  writeOwnerMarker(userData, {
+    runId: ctx.runId, pid: process.pid,
+    command: 'smoke:packaged', argv: process.argv.slice(0, 10),
+  })
   console.log(`[smoke] userData: ${userData}`)
 
   // §2.2 录正式 userData 快照
@@ -582,15 +693,19 @@ async function runSmokeStages(ctx, args) {
   console.log(`[smoke] 启动 App: ${binary}`)
 
   // §2.3 临时 userData + 干净 PATH + --user-data-dir 双重保险
+  //   QINGYU_SMOKE_EVIDENCE_DIR + QINGYU_SMOKE_RUN_ID 传给 main.js 钩子
   const proc = spawn(binary, [`--user-data-dir=${userData}`], {
     env: {
       ...process.env,
       QINGYU_APP_USER_DATA: userData,
       PATH: cleanPath,
+      QINGYU_SMOKE_EVIDENCE_DIR: evidenceDir,
+      QINGYU_SMOKE_RUN_ID: ctx.runId,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   ctx.proc = proc
+  ctx.ownedPids.push(proc.pid)
   proc.stdout.on('data', (d) => process.stdout.write('[app:out] ' + d))
   proc.stderr.on('data', (d) => process.stderr.write('[app:err] ' + d))
 
@@ -612,13 +727,14 @@ async function runSmokeStages(ctx, args) {
     throw new SmokeStageError(EXIT.PYTHON_NOT_IN_APP, pyChk.error)
   }
   ctx.pyChk = pyChk
+  ctx.ownedPids.push(pyChk.pid)
   console.log(`[smoke] ✓ Python PID=${pyChk.pid} 路径在 .app 内`)
   console.log(`        ${pyChk.command.slice(0, 200)}`)
 
   // §2.6 Renderer 真实截图 + 钩子 marker(P0-4)
   checkFailAfter('screenshot')
   console.log('[smoke] 等待 Renderer 证据 (≤ 15s) ...')
-  const renderer = await waitForRenderer(ctx.evidenceDir, 15000)
+  const renderer = await waitForRenderer(ctx.evidenceDir, 15000, ctx.runId)
   console.log(`[smoke] ✓ Renderer 证据 OK: ${renderer.pngBytes} bytes, URL=${renderer.meta.url}`)
 
   // §2.7 fakePipelineModule.rewrite_text
@@ -800,11 +916,17 @@ async function runSmokeStages(ctx, args) {
 
     const userData2 = await fsp.mkdtemp(path.join(os.tmpdir(), 'qingyu-r2fix1-foreign-'))
     ctx.userData2 = userData2
+    writeOwnerMarker(userData2, {
+      runId: ctx.runId, pid: process.pid,
+      command: 'smoke:packaged', argv: process.argv.slice(0, 10),
+    })
     const proc2 = spawn(binary, [`--user-data-dir=${userData2}`], {
-      env: { ...process.env, QINGYU_APP_USER_DATA: userData2, PATH: cleanPath },
+      env: { ...process.env, QINGYU_APP_USER_DATA: userData2, PATH: cleanPath,
+             QINGYU_SMOKE_EVIDENCE_DIR: evidenceDir, QINGYU_SMOKE_RUN_ID: ctx.runId },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     ctx.proc2 = proc2
+    ctx.ownedPids.push(proc2.pid)
     proc2.stdout.on('data', (d) => process.stdout.write('[app2:out] ' + d))
     proc2.stderr.on('data', (d) => process.stderr.write('[app2:err] ' + d))
 
@@ -838,11 +960,17 @@ async function runSmokeStages(ctx, args) {
     }
     const userData3 = await fsp.mkdtemp(path.join(os.tmpdir(), 'qingyu-r2fix1-second-'))
     ctx.userData3 = userData3
+    writeOwnerMarker(userData3, {
+      runId: ctx.runId, pid: process.pid,
+      command: 'smoke:packaged', argv: process.argv.slice(0, 10),
+    })
     const proc3 = spawn(binary, [`--user-data-dir=${userData3}`], {
-      env: { ...process.env, QINGYU_APP_USER_DATA: userData3, PATH: cleanPath },
+      env: { ...process.env, QINGYU_APP_USER_DATA: userData3, PATH: cleanPath,
+             QINGYU_SMOKE_EVIDENCE_DIR: evidenceDir, QINGYU_SMOKE_RUN_ID: ctx.runId },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     ctx.proc3 = proc3
+    ctx.ownedPids.push(proc3.pid)
     proc3.stdout.on('data', (d) => process.stdout.write('[app3:out] ' + d))
     proc3.stderr.on('data', (d) => process.stderr.write('[app3:err] ' + d))
     const h3 = await waitForHealth(args.port, args.timeoutMs, 'embedded')
@@ -882,60 +1010,113 @@ async function runSmokeStages(ctx, args) {
 }
 
 // ── 统一清场(finally 调用) ────────────────────────
-async function cleanupAll(ctx, args) {
-  // 1) proc3 → 2) proc2 → 3) proc → 4) foreignServer → 5) tmpdirs → 6) 最终断言
+// R2-fix2a 重写:
+//  1) proc3 → proc2 → proc SIGTERM → 3s → SIGKILL
+//  2) foreignServer close(本轮 ctx 拥有)
+//  3) userData(默认删 / --keep 才留)
+//  4) evidence(默认留 / --clean-evidence 才删)
+//  5) assertNoLeftovers(ownedPids only SIGKILL / port 只报告)
+async function cleanupAll(ctx, args, runId) {
+  const result = { leaks: [], failed: [], cleanedTmpdirs: [], cleanedEvidence: [] }
+
+  // 1) proc3 → proc2 → proc
   const procs = [ctx.proc3, ctx.proc2, ctx.proc].filter(Boolean)
   for (const p of procs) {
     try { p.kill('SIGTERM') } catch {}
   }
-  // 等 3 秒后 SIGKILL 兜底
   await new Promise(r => setTimeout(r, 3000))
   for (const p of procs) {
     try { p.kill('SIGKILL') } catch {}
   }
-  // 4) foreign server
+
+  // 2) foreign server
   if (ctx.foreignServer) {
     try { await new Promise(r => ctx.foreignServer.close(r)) } catch {}
+    ctx.foreignServer = null
   }
-  // 5) tmpdirs(P1-1)
-  const tempDirs = [ctx.userData, ctx.userData2, ctx.userData3].filter(Boolean)
-  if (args.keep) {
-    for (const d of tempDirs) console.log(`[smoke] --keep: 保留临时目录 ${d}`)
+
+  // 3) userData(U7:默认删,--keep 才留)
+  const userDataDirs = [ctx.userData, ctx.userData2, ctx.userData3].filter(Boolean)
+  if (!args.keep) {
+    const rmRes = await removeRecordedTmpdirs(userDataDirs)
+    result.cleanedTmpdirs = rmRes.removed
+    for (const f of rmRes.failed) result.failed.push({ kind: 'userdata_tmpdir', ...f })
   } else {
-    for (const d of tempDirs) {
-      try { await fsp.rm(d, { recursive: true, force: true }) }
-      catch (e) { console.warn(`[smoke] 临时目录 ${d} 删除失败: ${e.message}`) }
-    }
+    for (const d of userDataDirs) console.log(`[smoke] --keep: 保留 userData ${d}`)
   }
-  // 6) 最终断言
-  await assertNoLeftovers(procs, args.port)
+
+  // 4) evidence(U7:默认留,--clean-evidence 才删)
+  if (args.cleanEvidence && ctx.evidenceDir) {
+    const rmRes = await removeRecordedTmpdirs([ctx.evidenceDir])
+    result.cleanedEvidence = rmRes.removed
+    for (const f of rmRes.failed) result.failed.push({ kind: 'evidence_dir', ...f })
+  } else if (ctx.evidenceDir) {
+    console.log(`[smoke] evidence 保留: ${ctx.evidenceDir}`)
+  }
+
+  // 5) U8 assertNoLeftovers
+  const leftovers = await assertNoLeftovers(ctx.ownedPids, args.port, runId)
+  result.leaks = leftovers.leaks
+  return result
 }
 
-async function assertNoLeftovers(procs, port) {
-  // 15888 必须空闲
-  let portBusy = false
-  try {
-    const out = execSync(`lsof -nP -iTCP:${port} -sTCP:LISTEN -F p`, { encoding: 'utf-8' })
-    portBusy = out.split('\n').some(l => /^p\d+$/.test(l.trim()))
-  } catch { portBusy = false }
-  if (portBusy) {
-    console.error(`[smoke] ✗ 端口 ${port} 仍被 LISTEN 占用`)
+// R2-fix2a U8 重写:
+//  - 15888 LISTEN 上的 PID 只报告(可能是用户自己的服务),**禁止 SIGKILL**
+//  - ownedPids 还活的 SIGKILL(我们 own 的,放心杀)
+//  - 未知 PID 探测错误一律 skip(不 SIGKILL 未知 PID)
+async function assertNoLeftovers(ownedPids, port, runId) {
+  const leaks = []
+  // 15888 探测(纯 Node net,U9 禁拼 shell)
+  const busy = await isPortBusy(port, 300)
+  if (busy) {
+    const foreignPids = await getPortListenerPids(port)
+    leaks.push({
+      kind: 'foreign_listener',
+      port,
+      foreign_pids: foreignPids,
+      run_id: runId,
+      action: 'reported_only',
+    })
   }
-  // 我们创建的 PID 必须都已退出
-  for (const p of procs) {
-    try {
-      execSync(`kill -0 ${p.pid}`, { stdio: 'ignore' })
-      console.error(`[smoke] ✗ 子进程 PID=${p.pid} 仍存活`)
-      try { execSync(`kill -KILL ${p.pid}`, { stdio: 'ignore' }) } catch {}
-    } catch {
-      // 进程已退出 - 正常
+  // ownedPids 检测 + SIGKILL(我们 own 的)
+  for (const pid of ownedPids || []) {
+    if (!Number.isInteger(pid) || pid <= 0) continue
+    const alive = isOwnerPidAlive(pid)
+    if (alive.unknown) {
+      // 未知错误:skip,不 SIGKILL 未知 PID
+      leaks.push({
+        kind: 'pid_probe_unknown',
+        pid, error: alive.error, code: alive.code,
+        action: 'skipped',
+      })
+      continue
+    }
+    if (alive.alive) {
+      try { process.kill(pid, 'SIGKILL') } catch {}
+      leaks.push({ kind: 'owned_pid_leak', pid, run_id: runId, action: 'sigkilled' })
     }
   }
+  return { leaks }
 }
 
 async function main() {
   const args = parseArgs(process.argv)
-  const evidenceDir = process.env.QINGYU_SMOKE_EVIDENCE_DIR || null
+
+  // ── --cleanup-stale:U2 三重验证清理(U11 修正:失败 → CLEANUP_FAIL) ─
+  if (args.cleanupStale) {
+    console.log('[smoke] --cleanup-stale: 扫描 stale tmpdir (三重验证 ownership+age+pid-dead)')
+    const candidates = await detectStaleTmpdirs({ pattern: 'qingyu-r2fix1-' })
+    const { safe, skipped } = classifyStaleDirs(candidates.found)
+    console.log(`[smoke]   候选 ${candidates.found.length} → safe ${safe.length} / skipped ${skipped.length}`)
+    for (const s of skipped) console.warn(`[smoke]   跳过 ${s.dir}: ${s.reason}`)
+    const { removed, failures } = removeSafeStaleDirs(safe)
+    console.log(`[smoke]   已删 ${removed.length}`)
+    if (failures.length > 0) {
+      console.error(`[smoke] ✗ --cleanup-stale 删除失败 ${failures.length}:`)
+      for (const f of failures) console.error(`  ${f.dir}: ${f.error}`)
+      process.exit(EXIT.CLEANUP_FAIL)
+    }
+  }
 
   const ctx = {
     proc: null, proc2: null, proc3: null,
@@ -945,7 +1126,9 @@ async function main() {
     pyChk: null,
     health: null,
     outDir: null,
-    evidenceDir,
+    evidenceDir: null,
+    runId: null,
+    ownedPids: [],  // 精确登记本轮 App/Python PID(U8/U9)
   }
   let exitCode = EXIT.OK
   try {
@@ -954,13 +1137,37 @@ async function main() {
     if (e instanceof SmokeStageError) {
       console.error(`[smoke] ✗ 阶段失败 [code=${e.code}]: ${e.message}`)
       exitCode = e.code
+    } else if (e instanceof PreflightError) {
+      const converted = convertPreflightError(e)
+      console.error(`[smoke] ✗ preflight [code=${converted.code}]: ${converted.message}`)
+      exitCode = converted.code
     } else {
       console.error('[smoke] FATAL:', e.message)
       console.error(e.stack)
       exitCode = EXIT.FATAL
     }
   } finally {
-    await cleanupAll(ctx, args)
+    const cleanupRes = await cleanupAll(ctx, args, ctx.runId)
+    // 升级 CLEANUP_FAIL 仅在以下情况:
+    //  1) finally 删除失败(evidence / userdata)
+    //  2) 15888 仍有陌生 LISTEN(报告)
+    //  3) pid_probe_unknown 等异常探测
+    // 不升级:owned_pid_leak(已 SIGKILL 兜底,本意是兜底动作不算 fail)
+    const seriousLeaks = cleanupRes.leaks.filter(l => l.kind !== 'owned_pid_leak')
+    if (seriousLeaks.length > 0 || cleanupRes.failed.length > 0) {
+      console.error(`[smoke] ✗ 清场未干净:`)
+      for (const l of seriousLeaks) {
+        console.error(`        leak: ${JSON.stringify(l)}`)
+      }
+      for (const f of cleanupRes.failed) {
+        console.error(`        failed: ${JSON.stringify(f)}`)
+      }
+      if (exitCode === EXIT.OK) exitCode = EXIT.CLEANUP_FAIL
+    } else if (cleanupRes.leaks.length > 0) {
+      // 只有 owned_pid_leak(已 SIGKILL 兜底)→ 仅报告,不升级
+      console.warn(`[smoke] ⚠ 清场兜底 SIGKILL:`)
+      for (const l of cleanupRes.leaks) console.warn(`        ${JSON.stringify(l)}`)
+    }
   }
   process.exit(exitCode)
 }
