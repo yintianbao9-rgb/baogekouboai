@@ -1,0 +1,82 @@
+{
+  "_schema_version": "1.0",
+  "_doc": "文案模板库(第十章第4节)。每条模板是 Prompt 框架,用于 LLM 改写。category 用于匹配行业/场景。structure 包含 hook/body/ending。",
+  "templates": [
+    {
+      "id": "tmpl_knowledge",
+      "name": "知识干货模板",
+      "category": "knowledge",
+      "industry": ["ai_tools", "edu", "knowledge_paid"],
+      "duration": "60s",
+      "structure": {
+        "hook": "[反问/震惊] 你知道吗?{topic}其实大多数人理解错了。",
+        "body": "1. 第一个关键点是...\\n2. 第二个核心是...\\n3. 还有一点容易被忽略的是...",
+        "transition": "那为什么会这样?",
+        "case": "举个例子,我自己就遇到过.../我有个学员...",
+        "ending": "如果觉得有用,点赞收藏,下期继续拆解。"
+      },
+      "tags": ["知识", "干货", "结构化"]
+    },
+    {
+      "id": "tmpl_experience",
+      "name": "经验分享模板",
+      "category": "experience",
+      "industry": ["all"],
+      "duration": "60s",
+      "structure": {
+        "hook": "我做了{topic}三年,最大的感悟就一句话。",
+        "body": "第一年我踩了这些坑...\\n第二年我开始明白...\\n第三年我才真正理解...",
+        "transition": "中间的关键转变是...",
+        "case": "比如我朋友小王,他就是这样从失败到成功的。",
+        "ending": "如果你也在路上,关注我,我把经验都告诉你。"
+      },
+      "tags": ["经验", "故事", "共鸣"]
+    },
+    {
+      "id": "tmpl_ecom",
+      "name": "电商带货模板",
+      "category": "ecom",
+      "industry": ["ecom"],
+      "duration": "30s",
+      "structure": {
+        "hook": "姐妹们冲!这款{product}真的绝了!",
+        "body": "你看这个质地/效果...\\n价格直接腰斩,直播间专属...\\n库存只剩最后{count}件...",
+        "transition": "而且我跟你说",
+        "case": "我自己用了一个月,效果真的看得见。",
+        "ending": "链接放在左下角,赶紧去抢!"
+      },
+      "tags": ["电商", "带货", "紧迫"]
+    },
+    {
+      "id": "tmpl_local",
+      "name": "本地生活探店模板",
+      "category": "local",
+      "industry": ["local"],
+      "duration": "60s",
+      "structure": {
+        "hook": "这家藏在{location}的{type}店,本地人私藏很久了!",
+        "body": "环境是这样的...\\n招牌菜必须点...\\n老板的服务也特别...",
+        "transition": "我最喜欢的其实是",
+        "case": "上次带朋友来,她也当场办了卡。",
+        "ending": "地址我放在评论区,赶紧冲!"
+      },
+      "tags": ["本地", "探店", "餐饮"]
+    },
+    {
+      "id": "tmpl_anti_common",
+      "name": "反常识观点模板",
+      "category": "opinion",
+      "industry": ["all"],
+      "duration": "60s",
+      "structure": {
+        "hook": "我要说的这个观点,可能颠覆你的认知。",
+        "body": "大多数人觉得{common_belief},但其实是错的。\\n真相是:...\\n为什么大家会误解?",
+        "transition": "背后其实是一个逻辑陷阱",
+        "case": "我之前也是这么想的,直到我看到了.../直到我自己经历了...",
+        "ending": "同意的点个赞,不同意的评论区见。"
+      },
+      "tags": ["观点", "反常识", "争议"]
+    }
+  ],
+  "_to_add": "建议 30-50 条,当前 5 条。补:课程销售 / 引流私域 / 项目招商 / 工具测评 / 热点评论 / 情绪共鸣。优先级:知识 + 电商 + 反常识 = 60% 场景"
+}

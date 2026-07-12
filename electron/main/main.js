@@ -9,6 +9,35 @@ const http = require('http')
 const Database = require('better-sqlite3')
 const { computePaths, buildRuntimeEnv } = require('./runtimePaths')
 
+// ─── 临时 userData 处理 (R2-fix1 §1.6) ────────────────────
+// 测试场景:QINGYU_APP_USER_DATA 环境变量或 --user-data-dir= 参数指向临时目录
+// 必须在调用 app.getPath('userData') 之前生效,否则 SQLite / 日志 / 输出都会写到正式目录
+function _resolveOverrideUserData() {
+  // 1) QINGYU_APP_USER_DATA 环境变量(优先,因为 packaged smoke 也用它)
+  const envUd = process.env.QINGYU_APP_USER_DATA
+  if (envUd && envUd.trim()) {
+    const abs = path.resolve(envUd)
+    fs.mkdirSync(abs, { recursive: true })
+    return abs
+  }
+  // 2) --user-data-dir=<path>(Chromium 标准 flag,Electron 自动识别;但我们仍要
+  //    同步 app.setPath('userData', ...),否则 app.getPath('userData') 拿到的是 Electron 默认值)
+  const cli = process.argv.find(a => typeof a === 'string' && a.startsWith('--user-data-dir='))
+  if (cli) {
+    const abs = path.resolve(cli.slice('--user-data-dir='.length))
+    fs.mkdirSync(abs, { recursive: true })
+    return abs
+  }
+  return null
+}
+
+// 必须在 require 后第一行调用(同步)
+const _overrideUd = _resolveOverrideUserData()
+if (_overrideUd) {
+  app.setPath('userData', _overrideUd)
+  console.log(`[Init] 测试覆盖 userData → ${_overrideUd}`)
+}
+
 // ─── 路径配置 (R2-A 契约模块) ────────────────────
 const isDev = !app.isPackaged
 const USER_DATA = app.getPath('userData')
@@ -181,19 +210,20 @@ function _spawnPython() {
     pythonLastExit = { code: null, signal: null, stderrTail: '', when: 0 }
     let stderrBuf = ''
     let started = false
+    let healthPollTimer = null
+    let startTimeoutTimer = null
 
     const settle = (fn, value) => {
       if (started) return
       started = true
+      if (healthPollTimer) { clearInterval(healthPollTimer); healthPollTimer = null }
+      if (startTimeoutTimer) { clearTimeout(startTimeoutTimer); startTimeoutTimer = null }
       fn(value)
     }
 
     proc.stdout.on('data', (data) => {
+      // R2-fix1 §1.3: 不再解析 stdout 找 'Uvicorn running'(Uvicorn 实际写 stderr)
       process.stdout.write('[Python] ' + data)
-      if (!started && data.toString().includes('Uvicorn running')) {
-        pythonReady = true
-        settle(resolve, true)
-      }
     })
     proc.stderr.on('data', (data) => {
       const s = data.toString()
@@ -217,13 +247,41 @@ function _spawnPython() {
       ))
     })
 
-    // 30 秒严格超时 - R2-D §6.3: 超时必须 reject,禁止假设 ready
-    setTimeout(() => {
+    // R2-fix1 §1.3: spawn 后立刻开始轮询 GET /health,严格三签校验
+    //   status === 'ready' && service === 'qingyu-python-service' && api_version === 1
+    const healthPollIntervalMs = 500
+    const probeOnce = () => {
+      const req = http.get({ host: '127.0.0.1', port: PYTHON_PORT, path: '/health', timeout: 1500 },
+        (res) => {
+          let body = ''
+          res.on('data', (c) => body += c)
+          res.on('end', () => {
+            if (started) return
+            if (res.statusCode !== 200) return  // 等下次轮询
+            try {
+              const parsed = JSON.parse(body)
+              if (parsed && parsed.status === 'ready'
+                && parsed.service === 'qingyu-python-service'
+                && parsed.api_version === 1) {
+                console.log(`[Python] /health 签名 OK: ${JSON.stringify(parsed).slice(0, 120)}`)
+                pythonReady = true
+                settle(resolve, true)
+              }
+            } catch (e) { /* 等下次轮询 */ }
+          })
+        })
+      req.on('error', () => { /* 等下次轮询 */ })
+      req.on('timeout', () => { req.destroy() })
+    }
+    healthPollTimer = setInterval(probeOnce, healthPollIntervalMs)
+
+    // 30 秒严格超时 - R2-D §6.3: 超时必须 reject 并清理子进程
+    startTimeoutTimer = setTimeout(() => {
       if (started) return
-      console.error(`[Python] 启动超过 ${START_TIMEOUT_MS / 1000}s 未 ready,丢弃(避免假成功)`)
+      console.error(`[Python] 启动超过 ${START_TIMEOUT_MS / 1000}s /health 未签名,杀子进程,reject`)
       try { proc.kill('SIGKILL') } catch {}
       settle(reject, new Error(
-        `[Python] 启动超时 (${START_TIMEOUT_MS / 1000}s),stderr 末尾: ${stderrBuf.slice(-300)}`,
+        `[Python] 启动超时 (${START_TIMEOUT_MS / 1000}s),/health 未返回青羽签名; stderr 末尾: ${stderrBuf.slice(-300)}`,
       ))
     }, START_TIMEOUT_MS)
   })

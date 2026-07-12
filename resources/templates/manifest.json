@@ -1,0 +1,61 @@
+{
+  "_schema_version": "1.0",
+  "_doc": "成片模板(第十章第9节)。每套模板绑定:推荐文案 + 声音 + 数字人 + 背景 + 字幕 + BGM + 封面 + 默认导出参数。一键应用。",
+  "templates": [
+    {
+      "id": "tpl_knowledge_standard",
+      "name": "知识博主标准模板",
+      "industry": ["ai_tools", "edu", "knowledge_paid"],
+      "duration_target": 60,
+      "script_template": "tmpl_knowledge",
+      "voice_id": "voice_magnetic_male",
+      "avatar_id": "avatar_business_male",
+      "background_id": "bg_office_modern",
+      "subtitle_style_id": "style_keji_yellow",
+      "bgm_id": "bgm_knowledge_course",
+      "cover_template_id": "cover_knowledge",
+      "export": {
+        "resolution": "1080x1920",
+        "fps": 30,
+        "format": "mp4"
+      }
+    },
+    {
+      "id": "tpl_ecom_standard",
+      "name": "电商口播模板",
+      "industry": ["ecom"],
+      "duration_target": 30,
+      "script_template": "tmpl_ecom",
+      "voice_id": "voice_sweet_female",
+      "avatar_id": "avatar_young_female",
+      "background_id": "bg_livestream_ecom",
+      "subtitle_style_id": "style_ecom_promo",
+      "bgm_id": "bgm_ecom_promo",
+      "cover_template_id": "cover_ecom",
+      "export": {
+        "resolution": "1080x1920",
+        "fps": 30,
+        "format": "mp4"
+      }
+    },
+    {
+      "id": "tpl_local_standard",
+      "name": "本地生活探店模板",
+      "industry": ["local"],
+      "duration_target": 60,
+      "script_template": "tmpl_local",
+      "voice_id": "voice_gentle_female",
+      "avatar_id": "avatar_young_female",
+      "background_id": "bg_lifestyle",
+      "subtitle_style_id": "style_xiaohongshu",
+      "bgm_id": "bgm_lifestyle_warm",
+      "cover_template_id": "cover_lifestyle",
+      "export": {
+        "resolution": "1080x1920",
+        "fps": 30,
+        "format": "mp4"
+      }
+    }
+  ],
+  "_to_add": "建议 10 套,当前 3 套。补:课程讲师 / 商务招商 / 工具测评 / 情感口播 / 热点评论 / 私域引流 / 直播切片。优先级:知识 + 电商 + 本地 = 已覆盖 60% 场景"
+}

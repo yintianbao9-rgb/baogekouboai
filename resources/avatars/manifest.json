@@ -1,0 +1,67 @@
+{
+  "_schema_version": "1.0",
+  "_doc": "内置数字人形象清单(第十章第2节)。每个数字人一个 5-15s 预览视频。preview_file 是相对路径。supports_transparent 决定能否用抠像。",
+  "avatars": [
+    {
+      "id": "avatar_business_male",
+      "name": "西装男",
+      "type": "builtin",
+      "industry": "ai_tools",
+      "tags": ["商务", "知识", "招商", "财经"],
+      "supports_transparent": true,
+      "preview_file": "avatar_business_male.mp4",
+      "recommended_voice_ids": ["voice_magnetic_male"],
+      "recommended_backgrounds": ["bg_office_modern", "bg_brand_blue"],
+      "recommended_subtitle_styles": ["style_douyin_big", "style_keji_yellow"]
+    },
+    {
+      "id": "avatar_casual_male",
+      "name": "休闲男",
+      "type": "builtin",
+      "industry": "tools",
+      "tags": ["日常口播", "测评", "教程"],
+      "supports_transparent": true,
+      "preview_file": "avatar_casual_male.mp4",
+      "recommended_voice_ids": ["voice_clean_male"],
+      "recommended_backgrounds": ["bg_office_modern", "bg_minimal_light"],
+      "recommended_subtitle_styles": ["style_douyin_big"]
+    },
+    {
+      "id": "avatar_young_female",
+      "name": "年轻女",
+      "type": "builtin",
+      "industry": "ecom",
+      "tags": ["种草", "探店", "电商", "生活方式"],
+      "supports_transparent": true,
+      "preview_file": "avatar_young_female.mp4",
+      "recommended_voice_ids": ["voice_sweet_female"],
+      "recommended_backgrounds": ["bg_lifestyle", "bg_brand_pink"],
+      "recommended_subtitle_styles": ["style_xiaohongshu"]
+    },
+    {
+      "id": "avatar_teacher_male",
+      "name": "老师形象",
+      "type": "builtin",
+      "industry": "edu",
+      "tags": ["课程", "培训", "知识讲解"],
+      "supports_transparent": true,
+      "preview_file": "avatar_teacher_male.mp4",
+      "recommended_voice_ids": ["voice_magnetic_male"],
+      "recommended_backgrounds": ["bg_classroom"],
+      "recommended_subtitle_styles": ["style_knowledge_minimal"]
+    },
+    {
+      "id": "avatar_professional_female",
+      "name": "职场女",
+      "type": "builtin",
+      "industry": "edu",
+      "tags": ["知识付费", "职场干货", "教育培训"],
+      "supports_transparent": true,
+      "preview_file": "avatar_professional_female.mp4",
+      "recommended_voice_ids": ["voice_mature_female"],
+      "recommended_backgrounds": ["bg_office_modern"],
+      "recommended_subtitle_styles": ["style_knowledge_minimal"]
+    }
+  ],
+  "_to_add": "建议至少 8-10 个数字人(文档要求)。当前 5 个,需要补:中年男 / 中年女 / 主播形象 / 卡通形象。优先拍/采购:西装男、休闲男、年轻女、老师、职场女(剩余 3-5 个待补)"
+}

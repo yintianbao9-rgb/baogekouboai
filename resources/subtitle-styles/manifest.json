@@ -1,0 +1,125 @@
+{
+  "_schema_version": "1.0",
+  "_doc": "内置字幕样式库(第十章第6节)。每套配置用于 videoComposeModule 渲染。font 暂用系统字体,后期可换商用字体。",
+  "styles": [
+    {
+      "id": "style_douyin_big",
+      "name": "抖音大字白底黑边",
+      "font": "PingFang SC",
+      "font_size": 64,
+      "color": "#FFFFFF",
+      "stroke_color": "#000000",
+      "stroke_width": 4,
+      "bg_color": null,
+      "position": "bottom",
+      "animation": "static",
+      "tags": ["抖音", "大字", "通用"],
+      "highlight_rules": []
+    },
+    {
+      "id": "style_keji_yellow",
+      "name": "黄白关键词高亮",
+      "font": "PingFang SC",
+      "font_size": 56,
+      "color": "#FFFFFF",
+      "stroke_color": "#000000",
+      "stroke_width": 3,
+      "bg_color": null,
+      "position": "bottom",
+      "animation": "static",
+      "tags": ["知识", "黄字", "关键词"],
+      "highlight_rules": [
+        {"color": "#FFD700", "stroke_color": "#000000", "match_keywords": ["核心", "关键", "重点", "秘密", "真相"]}
+      ]
+    },
+    {
+      "id": "style_knowledge_minimal",
+      "name": "极简课程字幕",
+      "font": "PingFang SC",
+      "font_size": 48,
+      "color": "#FFFFFF",
+      "stroke_color": "#333333",
+      "stroke_width": 2,
+      "bg_color": null,
+      "position": "bottom",
+      "animation": "static",
+      "tags": ["极简", "课程", "知识"],
+      "highlight_rules": []
+    },
+    {
+      "id": "style_ecom_promo",
+      "name": "电商促销字幕",
+      "font": "PingFang SC",
+      "font_size": 60,
+      "color": "#FFE700",
+      "stroke_color": "#D90000",
+      "stroke_width": 4,
+      "bg_color": null,
+      "position": "center",
+      "animation": "pulse",
+      "tags": ["电商", "促销", "红黄"],
+      "highlight_rules": [
+        {"color": "#FFFFFF", "stroke_color": "#D90000", "match_keywords": ["限时", "特价", "秒杀", "福利"]}
+      ]
+    },
+    {
+      "id": "style_cinema",
+      "name": "电影感字幕",
+      "font": "STSong",
+      "font_size": 44,
+      "color": "#FFFFFF",
+      "stroke_color": "#000000",
+      "stroke_width": 2,
+      "bg_color": "rgba(0,0,0,0.5)",
+      "position": "bottom",
+      "animation": "fade",
+      "tags": ["电影", "高级", "故事"],
+      "highlight_rules": []
+    },
+    {
+      "id": "style_xiaohongshu",
+      "name": "小红书种草",
+      "font": "PingFang SC",
+      "font_size": 50,
+      "color": "#FF5C8A",
+      "stroke_color": "#FFFFFF",
+      "stroke_width": 3,
+      "bg_color": null,
+      "position": "bottom",
+      "animation": "bounce",
+      "tags": ["小红书", "种草", "粉色"],
+      "highlight_rules": []
+    },
+    {
+      "id": "style_keyword_popup",
+      "name": "关键词放大弹出",
+      "font": "PingFang SC",
+      "font_size": 72,
+      "color": "#FFD700",
+      "stroke_color": "#000000",
+      "stroke_width": 5,
+      "bg_color": null,
+      "position": "center",
+      "animation": "zoom",
+      "tags": ["关键词", "放大", "弹出"],
+      "highlight_rules": [
+        {"color": "#FF3300", "stroke_color": "#FFFFFF", "match_keywords": ["重要", "必看", "千万别", "一定要"]}
+      ]
+    },
+    {
+      "id": "style_bilingual",
+      "name": "双语字幕",
+      "font": "PingFang SC",
+      "font_size": 42,
+      "color": "#FFFFFF",
+      "stroke_color": "#000000",
+      "stroke_width": 2,
+      "bg_color": null,
+      "position": "bottom",
+      "animation": "static",
+      "tags": ["双语", "中英", "国际化"],
+      "highlight_rules": []
+    }
+  ],
+  "_to_add": "建议 12-20 套,当前 8 套。补:黑底白字条 / 访谈字幕 / 直播间字幕 / 红色重点词 / 逐字弹出。优先级:抖音大字 + 黄白关键词 = 80% 场景够用"
+}

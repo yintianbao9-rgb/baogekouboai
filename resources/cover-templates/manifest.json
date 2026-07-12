@@ -1,0 +1,73 @@
+{
+  "_schema_version": "1.0",
+  "_doc": "封面模板库(第十章第7节)。每套封面是 Canvas 渲染配置。layout 决定文字位置,style 决定字体颜色。",
+  "templates": [
+    {
+      "id": "cover_knowledge",
+      "name": "知识干货型",
+      "bg_color": "#1976FF",
+      "text_color": "#FFFFFF",
+      "title_size": 96,
+      "subtitle_size": 56,
+      "layout": "center",
+      "tags": ["知识", "干货", "蓝色"],
+      "industry": ["ai_tools", "edu"]
+    },
+    {
+      "id": "cover_opinion",
+      "name": "爆款观点型",
+      "bg_color": "#FF3B30",
+      "text_color": "#FFD700",
+      "title_size": 100,
+      "subtitle_size": 56,
+      "layout": "left",
+      "tags": ["观点", "爆款", "红黄"],
+      "industry": ["all"]
+    },
+    {
+      "id": "cover_ecom",
+      "name": "电商促销型",
+      "bg_color": "#FF5C00",
+      "text_color": "#FFFFFF",
+      "title_size": 110,
+      "subtitle_size": 60,
+      "layout": "center",
+      "tags": ["电商", "促销", "橙色"],
+      "industry": ["ecom"]
+    },
+    {
+      "id": "cover_course",
+      "name": "课程交付型",
+      "bg_color": "#1A1A1A",
+      "text_color": "#FFD700",
+      "title_size": 88,
+      "subtitle_size": 52,
+      "layout": "center",
+      "tags": ["课程", "交付", "黑金"],
+      "industry": ["edu", "knowledge_paid"]
+    },
+    {
+      "id": "cover_lifestyle",
+      "name": "生活方式型",
+      "bg_color": "#FFE5EC",
+      "text_color": "#FF5C8A",
+      "title_size": 84,
+      "subtitle_size": 48,
+      "layout": "center",
+      "tags": ["生活", "种草", "粉色"],
+      "industry": ["ecom", "lifestyle"]
+    },
+    {
+      "id": "cover_tool_review",
+      "name": "工具测评型",
+      "bg_color": "#0A0A0A",
+      "text_color": "#00FF94",
+      "title_size": 90,
+      "subtitle_size": 50,
+      "layout": "left",
+      "tags": ["工具", "测评", "科技"],
+      "industry": ["tools"]
+    }
+  ],
+  "_to_add": "建议 20 个,当前 6 个。补:本地生活型 / 情绪共鸣型 / 对比反差型。优先级:知识 + 观点 + 电商 = 70% 场景够用"
+}

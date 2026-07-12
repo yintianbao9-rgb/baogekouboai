@@ -1,0 +1,91 @@
+{
+  "_schema_version": "1.0",
+  "_doc": "内置背景库(第十章第3节)。image 背景用 png/jpg,video 背景用 mp4。type 决定是 image/video/color/animation。",
+  "backgrounds": [
+    {
+      "id": "bg_pure_white",
+      "name": "纯白",
+      "type": "color",
+      "color": "#FFFFFF",
+      "tags": ["纯色", "干净", "课程"]
+    },
+    {
+      "id": "bg_pure_black",
+      "name": "纯黑",
+      "type": "color",
+      "color": "#0A0A0A",
+      "tags": ["纯色", "高级", "电影感"]
+    },
+    {
+      "id": "bg_brand_blue",
+      "name": "品牌蓝",
+      "type": "color",
+      "color": "#1976FF",
+      "tags": ["纯色", "科技", "品牌"]
+    },
+    {
+      "id": "bg_brand_pink",
+      "name": "品牌粉",
+      "type": "color",
+      "color": "#FF5C8A",
+      "tags": ["纯色", "女性", "种草"]
+    },
+    {
+      "id": "bg_office_modern",
+      "name": "现代办公室",
+      "type": "image",
+      "file": "bg_office_modern.jpg",
+      "tags": ["办公室", "商务", "知识"]
+    },
+    {
+      "id": "bg_livestream_knowledge",
+      "name": "知识直播间",
+      "type": "image",
+      "file": "bg_livestream_knowledge.jpg",
+      "tags": ["直播间", "知识", "主播"]
+    },
+    {
+      "id": "bg_livestream_ecom",
+      "name": "电商直播间",
+      "type": "image",
+      "file": "bg_livestream_ecom.jpg",
+      "tags": ["直播间", "电商", "带货"]
+    },
+    {
+      "id": "bg_classroom",
+      "name": "培训教室",
+      "type": "image",
+      "file": "bg_classroom.jpg",
+      "tags": ["教室", "课程", "教育"]
+    },
+    {
+      "id": "bg_ecommerce",
+      "name": "电商展示台",
+      "type": "image",
+      "file": "bg_ecommerce.jpg",
+      "tags": ["电商", "产品", "展示"]
+    },
+    {
+      "id": "bg_tech_data",
+      "name": "科技数据大屏",
+      "type": "image",
+      "file": "bg_tech_data.jpg",
+      "tags": ["科技", "AI", "数据"]
+    },
+    {
+      "id": "bg_minimal_light",
+      "name": "极简浅色",
+      "type": "color",
+      "color": "#F5F5F5",
+      "tags": ["极简", "课程", "知识"]
+    },
+    {
+      "id": "bg_lifestyle",
+      "name": "生活方式",
+      "type": "image",
+      "file": "bg_lifestyle.jpg",
+      "tags": ["生活", "种草", "年轻"]
+    }
+  ],
+  "_to_add": "建议 20-30 个,当前 12 个。补:老板办公室 / 街景 / 餐厅 / 展厅 / 渐变色 / 模糊背景。优先级:办公室 + 直播间 + 教室 + 极简 = 已覆盖核心场景,其余可后期补"
+}

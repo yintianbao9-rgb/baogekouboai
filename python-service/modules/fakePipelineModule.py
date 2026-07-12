@@ -18,8 +18,12 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import time
 import uuid
+
+# R2-fix1 §1.7: 走共享路径解析器,优先 FFMPEG_PATH/FFPROBE_PATH,dev 才回退 PATH
+from _ffmpeg_resolver import resolve_ffmpeg as _which_ffmpeg, resolve_ffprobe as _which_ffprobe
 
 logger = logging.getLogger("fakePipelineModule")
 
@@ -29,30 +33,6 @@ _DEFAULT_APP_DATA = os.path.expanduser(
     "~/Library/Application Support/qingyu-clone"
 )
 APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
-
-
-def _which_ffmpeg() -> str:
-    candidates = [
-        shutil.which("ffmpeg"),
-        "/opt/homebrew/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-    ]
-    for c in candidates:
-        if c and os.path.exists(c):
-            return c
-    return ""
-
-
-def _which_ffprobe() -> str:
-    candidates = [
-        shutil.which("ffprobe"),
-        "/opt/homebrew/bin/ffprobe",
-        "/usr/local/bin/ffprobe",
-    ]
-    for c in candidates:
-        if c and os.path.exists(c):
-            return c
-    return ""
 
 
 def rewrite_text(text: str) -> dict:

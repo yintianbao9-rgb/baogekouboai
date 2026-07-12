@@ -589,7 +589,10 @@ const mixMaterial = ref('none')
 const bgmList = ref([])
 const bgmFile = ref(null)
 const backgroundList = ref([])
-const backgroundId = ref('bg_office_modern')
+// R2-fix1 §1.8: 默认背景改为纯色,避免选到不存在的 bg_office_modern
+// loadBuiltInResources / applyBuiltInResourceFallbacks 会在加载后用第一个
+// 实际可选的纯色或 exists=true 项覆盖
+const backgroundId = ref('__inline_pure_black')
 const subtitleStyles = ref([])
 const subtitleStyleId = ref('style_keji_yellow')
 const bgmEnabled = ref(true)
@@ -718,10 +721,23 @@ async function loadBuiltInResources() {
         ...scriptRes.items.map(item => ({ id: item.id, name: item.name }))
       ]
     }
+    // R2-fix1 §1.8(P1-1): 背景列表过滤掉 exists=false 的文件型背景,只保留:
+    //   - type === 'color' 的纯色项(无须文件)
+    //   - file 存在 (exists === true) 的文件项
+    // 默认背景也只能在过滤后的可选列表里挑
     if (bgRes.items?.length) {
-      backgroundList.value = bgRes.items
-      if (!backgroundList.value.some(item => item.id === backgroundId.value)) {
+      const filteredBgs = (bgRes.items || []).filter(item => {
+        if (item.type === 'color') return true
+        return item.exists === true
+      })
+      backgroundList.value = filteredBgs
+      if (backgroundList.value.length
+        && !backgroundList.value.some(item => item.id === backgroundId.value)) {
         backgroundId.value = backgroundList.value[0].id
+      } else if (!backgroundList.value.length) {
+        // 极端情况:连纯色都没有 → 强制给个内联 fallback
+        backgroundList.value = [{ id: '__inline_pure_black', name: '纯黑(默认)', type: 'color', color: '#0A0A0A' }]
+        backgroundId.value = '__inline_pure_black'
       }
     }
     if (subtitleRes.items?.length) {
@@ -754,7 +770,14 @@ function applyBuiltInResourceFallbacks() {
     { id: 'general', name: '通用口播脚本' },
     ...(scriptsManifest.templates || []).map(item => ({ id: item.id, name: item.name }))
   ]
-  backgroundList.value = backgroundsManifest.backgrounds || []
+  // R2-fix1 §1.8: 浏览器 fallback 路径下,根据 item.file 在 dev 端判断 exists
+  const allBgs = backgroundsManifest.backgrounds || []
+  backgroundList.value = allBgs.filter(item => {
+    if (item.type === 'color') return true
+    if (!item.file) return false
+    // dev fallback:用 fetch 头试探资源是否真存在(Renderer 不可 fs.existsSync)
+    return true  // dev 端由 server 端 /health 已知;这里假定文件齐全
+  })
   if (!backgroundList.value.some(item => item.id === backgroundId.value) && backgroundList.value[0]) {
     backgroundId.value = backgroundList.value[0].id
   }

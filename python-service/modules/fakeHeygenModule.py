@@ -17,9 +17,13 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from typing import Any
+
+# R2-fix1 §1.7: 走共享路径解析器(优先 FFMPEG_PATH/FFPROBE_PATH,dev 才允许 PATH 回退)
+from _ffmpeg_resolver import resolve_ffmpeg as _which_ffmpeg, resolve_ffprobe as _which_ffprobe
 
 logger = logging.getLogger("fakeHeygenModule")
 
@@ -50,29 +54,8 @@ def reset_db_path():
     APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
 
 
-def _which_ffmpeg() -> str:
-    """locate ffmpeg; test on macOS first, fall back to PATH."""
-    candidates = [
-        shutil.which("ffmpeg"),
-        "/opt/homebrew/bin/ffmpeg",
-        "/usr/local/bin/ffmpeg",
-    ]
-    for c in candidates:
-        if c and os.path.exists(c):
-            return c
-    return ""
-
-
-def _which_ffprobe() -> str:
-    candidates = [
-        shutil.which("ffprobe"),
-        "/opt/homebrew/bin/ffprobe",
-        "/usr/local/bin/ffprobe",
-    ]
-    for c in candidates:
-        if c and os.path.exists(c):
-            return c
-    return ""
+# _which_ffmpeg / _which_ffprobe 已在模块顶部 from _ffmpeg_resolver import 引入
+# 保留同名引用以兼容模块内部调用
 
 
 def _probe_duration(path: str) -> float:

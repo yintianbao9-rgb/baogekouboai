@@ -17,6 +17,9 @@ requests>=2.31.0
 mutagen>=1.47.0
 numpy>=1.24.0
 yt-dlp>=2025.6.9
+# R2-fix1 §1.4: Pillow 是 videoComposeModule 字幕/标题 PNG 渲染的硬依赖,
+# 没有它 videoComposeModule.compose 直接抛 "No module named 'PIL'"
+Pillow>=10.0.0
 
 # ── Provider SDK(按需,缺依赖时模块自检失败) ──
 dashscope>=1.20.0
