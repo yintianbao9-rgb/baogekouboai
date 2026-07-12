@@ -880,6 +880,89 @@ async function composeVideo(config) {
   return { outputFile: args[args.length - 2] }
 }
 
+// ─── Smoke 证据钩子 (R2-fix2 §4) ──────────────────────────
+// 仅在 process.env.QINGYU_SMOKE_EVIDENCE_DIR 存在时启用,不影响正式运行。
+// did-finish-load 后用真实 BrowserWindow.webContents.capturePage() 写 PNG + marker + JSON;
+// did-fail-load / render-process-gone 写失败证据。
+// R2-fix2 补丁:did-finish-load 触发时 Vue 还没 mount,此时截图是空白底色;
+// 所以先轮询 executeJavaScript 直到 body 至少 3 个子元素(Vue app 真正挂载完成)再 capturePage。
+function _installSmokeEvidenceHook(win) {
+  const dir = process.env.QINGYU_SMOKE_EVIDENCE_DIR
+  if (!dir || !win) return  // 正式运行直接 return,不挂监听
+  try { fs.mkdirSync(dir, { recursive: true }) } catch {}
+
+  const markerPath = path.join(dir, 'app-loaded.marker')
+  const pngPath = path.join(dir, 'app-home.png')
+  const metaPath = path.join(dir, 'renderer.json')
+
+  const writeFailure = (reason) => {
+    const payload = {
+      status: 'failed', reason, when: new Date().toISOString(),
+      url: win.webContents.getURL(), title: win.getTitle(),
+      width: win.getBounds().width, height: win.getBounds().height,
+    }
+    try { fs.writeFileSync(metaPath, JSON.stringify(payload, null, 2)) } catch {}
+    try { fs.writeFileSync(markerPath, JSON.stringify({ status: 'failed', reason }, null, 2)) } catch {}
+  }
+
+  win.webContents.on('did-fail-load', (_e, code, desc, url) => {
+    writeFailure(`did-fail-load code=${code} desc=${desc} url=${url}`)
+  })
+  win.webContents.on('render-process-gone', (_e, details) => {
+    writeFailure(`render-process-gone reason=${details.reason} exit=${details.exitCode}`)
+  })
+
+  // 等 Vue/渲染器真挂上 DOM(避免只截到底色)
+  // Vue 整个挂在 #app 里,所以要查 #app.children 而不是 body.children(后者永远只有 #app 1 个)
+  async function _waitForRendererReady(maxMs = 15000) {
+    const start = Date.now()
+    let lastReport = 0
+    while (Date.now() - start < maxMs) {
+      try {
+        const cnt = await win.webContents.executeJavaScript(
+          '(() => { const el = document.querySelector("#app"); return el ? el.children.length : -1; })()', true)
+        if (typeof cnt === 'number' && cnt >= 1) return cnt  // 真 Vue app 至少 1 个组件根
+        if (Date.now() - lastReport > 1000) {
+          console.log(`[Init] smoke 等 Vue 挂载,#app.children=${cnt}`)
+          lastReport = Date.now()
+        }
+      } catch (e) {
+        if (Date.now() - lastReport > 1000) {
+          console.log(`[Init] smoke executeJavaScript 失败: ${e.message}`)
+          lastReport = Date.now()
+        }
+      }
+      await new Promise(r => setTimeout(r, 200))
+    }
+    return -1
+  }
+
+  win.webContents.on('did-finish-load', async () => {
+    try {
+      const domChildren = await _waitForRendererReady()
+      if (domChildren < 1) {
+        writeFailure(`Renderer 未在 15s 内挂载真 Vue DOM(#app.children=${domChildren})`)
+        return
+      }
+      const img = await win.webContents.capturePage()
+      const buf = img.toPNG()
+      fs.writeFileSync(pngPath, buf)
+      const meta = {
+        status: 'ok', did_finish_load: true,
+        dom_children: domChildren,
+        url: win.webContents.getURL(), title: win.getTitle(),
+        width: win.getBounds().width, height: win.getBounds().height,
+        png_bytes: buf.length, when: new Date().toISOString(),
+      }
+      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
+      fs.writeFileSync(markerPath, JSON.stringify({ status: 'ok' }, null, 2))
+      console.log(`[Init] smoke 证据写入 ${dir} (#app.children=${domChildren}, png=${buf.length}B)`)
+    } catch (e) {
+      writeFailure(`capturePage 失败: ${e.message}`)
+    }
+  })
+}
+
 // ─── 窗口创建 ─────────────────────────────────────
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -935,6 +1018,8 @@ function createWindow() {
   })
 
   mainWindow.on('closed', () => { mainWindow = null })
+  // R2-fix2 §4:smoke 环境证据钩子(env 不存在时内部直接 return,不影响正式运行)
+  _installSmokeEvidenceHook(mainWindow)
 }
 
 // ─── 应用生命周期 (R2-D:不再自动启 transcriber_web.py) ────────

@@ -38,6 +38,7 @@ import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import http from 'node:http'
 import net from 'node:net'
+import zlib from 'node:zlib'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = path.resolve(__dirname, '..')
@@ -59,6 +60,28 @@ const EXIT = {
   FOREIGN_BYPASS: 12,
   USERDATA_LEAK: 13,
   FATAL: 99,
+}
+
+// ── 阶段异常类(P0-2 §2.1) ──────────────────────────
+// 替代散落 process.exit(EXIT.X);统一在 main() 的 try/catch 捕获,
+// 由 finally 清理子进程与临时目录。
+class SmokeStageError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+    this.name = 'SmokeStageError'
+  }
+}
+
+// ── 故障注入钩子(P0-2 §2.4) ──────────────────────────
+// 用法:主流程每个阶段入口调 checkFailAfter('health'),
+// 当 QINGYU_SMOKE_FAIL_AFTER=health 时强制抛 FATAL。
+function checkFailAfter(stage) {
+  const target = process.env.QINGYU_SMOKE_FAIL_AFTER
+  if (target && target === stage) {
+    throw new SmokeStageError(EXIT.FATAL,
+      `QINGYU_SMOKE_FAIL_AFTER=${target} 在阶段 ${stage} 触发`)
+  }
 }
 
 // ── 命令行参数 ─────────────────────────────────────
@@ -197,39 +220,59 @@ function killAppProc(proc) {
   setTimeout(() => { try { proc.kill('SIGKILL') } catch {} }, 3000)
 }
 
-// ── 工具:检查 Python 子进程 ─────────────────────────
-function findAppPythonPids(appPath) {
-  // 找到该 App 启动的 qingyu-python-service 子进程 PID
-  // 用 lsof 检查每个进程的可执行文件路径,确认在 .app 内
+// ── P0-1:Python PID 精确识别(lsof + 三签) ────────────
+// 不依赖命令字符串 grep;从 15888 LISTEN PID 反查 PPID + command。
+// 同时校验:① PID ∈ LISTEN 集合 ② PPID === Electron 主进程 PID ③ command 包含 <appPath>/Contents/Resources/python-runtime/qingyu-python-service
+function locatePythonListener(appPid) {
+  // 1) lsof LISTEN PID 集合
+  let listenPids = []
   try {
-    const psOut = execSync(`ps -eo pid,command`, { encoding: 'utf-8' })
-    const lines = psOut.split('\n').filter(l => l.includes('qingyu-python-service'))
-    return lines
-  } catch { return [] }
+    const out = execSync('lsof -nP -iTCP:15888 -sTCP:LISTEN -F p', { encoding: 'utf-8' })
+    listenPids = out.split('\n')
+      .map(l => l.match(/^p(\d+)$/))
+      .filter(Boolean)
+      .map(m => parseInt(m[1], 10))
+  } catch { listenPids = [] }
+  if (listenPids.length === 0) {
+    return { ok: false, error: '端口 15888 无 LISTEN 进程(lsof -sTCP:LISTEN 返回空)' }
+  }
+  // 2) 对每个 LISTEN PID 取 PPID + command
+  for (const pid of listenPids) {
+    let psOut
+    try {
+      psOut = execSync(`ps -p ${pid} -o pid=,ppid=,command=`, { encoding: 'utf-8' }).trim()
+    } catch (e) {
+      continue  // 进程可能刚退出
+    }
+    if (!psOut) continue
+    const m = psOut.match(/^(\d+)\s+(\d+)\s+(.+)$/)
+    if (!m) continue
+    const ppid = parseInt(m[2], 10)
+    const cmd = m[3]
+    // 校验 PPID 是 Electron 主进程
+    if (ppid !== appPid) {
+      return {
+        ok: false,
+        error: `LISTEN PID=${pid} PPID=${ppid} 不是 App 子进程(应为 PPID=${appPid});命令=${cmd.slice(0, 200)}`,
+      }
+    }
+    return { ok: true, pid, ppid, command: cmd }
+  }
+  return { ok: false, error: `LISTEN PIDs=[${listenPids.join(',')}] 均无法查询 ps` }
 }
 
-function assertPythonInApp(appPath) {
-  // 用 ps 看 qingyu-python-service 的可执行路径,必须包含 <appPath>/Contents/Resources/python-runtime/
-  let lines
-  try {
-    lines = execSync(`ps -axo pid,command | grep qingyu-python-service | grep -v grep`,
-      { encoding: 'utf-8' }).trim().split('\n').filter(Boolean)
-  } catch { lines = [] }
-  if (lines.length === 0) {
-    return { ok: false, error: '找不到 qingyu-python-service 子进程' }
-  }
-  // 第一个匹配进程必须是 App 内 bundled 二进制
-  for (const line of lines) {
-    const m = line.match(/^(\d+)\s+(.+)$/)
-    if (!m) continue
-    const pid = parseInt(m[1], 10)
-    const cmd = m[2]
-    if (!cmd.includes(appPath)) {
-      return { ok: false, error: `Python PID ${pid} 可执行路径不在 .app 内: ${cmd.slice(0, 200)}` }
+function assertPythonInApp(appPath, appPid) {
+  const loc = locatePythonListener(appPid)
+  if (!loc.ok) return { ok: false, error: loc.error }
+  // 校验 command 包含 .app 内的 bundled runtime
+  const expected = path.join(appPath, 'Contents', 'Resources', 'python-runtime')
+  if (!loc.command.includes(expected)) {
+    return {
+      ok: false,
+      error: `PID=${loc.pid} 命令不含 ${expected};实际命令=${loc.command.slice(0, 200)}`,
     }
-    return { ok: true, pid, command: cmd }
   }
-  return { ok: false, error: '没有找到匹配进程' }
+  return { ok: true, pid: loc.pid, ppid: loc.ppid, command: loc.command }
 }
 
 // ── 工具:Bundle ffmpeg/ffprobe 调用 ─────────────────
@@ -240,76 +283,287 @@ function bundleFfmpeg(appPath) {
   return path.join(appPath, 'Contents', 'Resources', 'ffmpeg', 'bin', 'ffmpeg')
 }
 
+// ── P0-4 smoke 侧:等待 main.js 钩子写出的 marker + 检查非白屏 ───
+// §4.3.1:env 不存在直接 throw;轮询 marker 文件;检查 PNG 大小与非白。
+async function waitForRenderer(evidenceDir, timeoutMs = 15000) {
+  if (!evidenceDir) {
+    throw new SmokeStageError(EXIT.NO_WINDOW,
+      'QINGYU_SMOKE_EVIDENCE_DIR 未设置,无法做 Renderer 证据')
+  }
+  const markerPath = path.join(evidenceDir, 'app-loaded.marker')
+  const metaPath = path.join(evidenceDir, 'renderer.json')
+  const pngPath = path.join(evidenceDir, 'app-home.png')
+  const deadline = Date.now() + timeoutMs
+  let marker = null
+  while (Date.now() < deadline) {
+    if (fs.existsSync(markerPath)) {
+      try { marker = JSON.parse(fs.readFileSync(markerPath, 'utf-8')) }
+      catch { marker = null }
+      if (marker) break
+    }
+    await new Promise(r => setTimeout(r, 500))
+  }
+  if (!marker) {
+    throw new SmokeStageError(EXIT.NO_WINDOW,
+      `15s 内未出现 app-loaded.marker (${markerPath})`)
+  }
+  if (marker.status !== 'ok') {
+    throw new SmokeStageError(EXIT.NO_WINDOW,
+      `marker.status=${marker.status} reason=${marker.reason || 'n/a'}`)
+  }
+  if (!fs.existsSync(metaPath)) {
+    throw new SmokeStageError(EXIT.NO_WINDOW, `renderer.json 不存在: ${metaPath}`)
+  }
+  if (!fs.existsSync(pngPath)) {
+    throw new SmokeStageError(EXIT.NO_WINDOW, `app-home.png 不存在: ${pngPath}`)
+  }
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'))
+  const pngStat = fs.statSync(pngPath)
+  if (pngStat.size < 1024) {
+    throw new SmokeStageError(EXIT.NO_WINDOW,
+      `app-home.png 仅 ${pngStat.size} bytes,Renderer 可能未渲染`)
+  }
+  checkPngNotBlank(pngPath)
+  return { meta, pngBytes: pngStat.size }
+}
+
+// §4.3.2:纯 Node 解析 PNG。校验 magic + IHDR + 拼接 IDAT + zlib 解压 +
+// PNG 每行 filter 反算(None/Sub/Up/Average/Paeth),再采样真实像素值。
+// (Electron capturePage 默认会写带 Sub/Up 过滤的 PNG,不解 filter 拿不到真实颜色)
+function _paethPredictor(a, b, c) {
+  const p = a + b - c
+  const pa = Math.abs(p - a)
+  const pb = Math.abs(p - b)
+  const pc = Math.abs(p - c)
+  if (pa <= pb && pa <= pc) return a
+  if (pb <= pc) return b
+  return c
+}
+
+function _unfilterPngScanlines(raw, w, h, bpp) {
+  const stride = w * bpp
+  const out = Buffer.alloc(stride * h)
+  const prevRow = Buffer.alloc(stride) // y=-1 视为全 0
+  for (let y = 0; y < h; y++) {
+    const rowStart = y * (stride + 1)
+    const filterType = raw[rowStart]
+    const inRow = raw.subarray(rowStart + 1, rowStart + 1 + stride)
+    const outRow = out.subarray(y * stride, (y + 1) * stride)
+    for (let x = 0; x < stride; x++) {
+      const cur = inRow[x]
+      const left = x >= bpp ? outRow[x - bpp] : 0
+      const up = prevRow[x]
+      const upLeft = x >= bpp ? prevRow[x - bpp] : 0
+      let pred = 0
+      if (filterType === 1) pred = left
+      else if (filterType === 2) pred = up
+      else if (filterType === 3) pred = Math.floor((left + up) / 2)
+      else if (filterType === 4) pred = _paethPredictor(left, up, upLeft)
+      outRow[x] = (cur + pred) & 0xff
+    }
+    prevRow.set(outRow)
+  }
+  return out
+}
+
+function checkPngNotBlank(pngPath) {
+  const buf = fs.readFileSync(pngPath)
+  const magic = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+  if (buf.length < 8 || !buf.subarray(0, 8).equals(magic)) {
+    throw new SmokeStageError(EXIT.NO_WINDOW, `${pngPath} 不是合法 PNG`)
+  }
+  const w = buf.readUInt32BE(16)
+  const h = buf.readUInt32BE(20)
+  const bitDepth = buf.readUInt8(24)
+  const colorType = buf.readUInt8(25)
+  // R2-fix2:本项目 capturePage 始终输出 8-bit 非交错;其它位深直接 fail-fast
+  if (bitDepth !== 8) {
+    throw new SmokeStageError(EXIT.NO_WINDOW, `${pngPath} bitDepth=${bitDepth},smoke 只支持 8-bit`)
+  }
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1
+  let offset = 8
+  const idatChunks = []
+  while (offset < buf.length) {
+    const len = buf.readUInt32BE(offset)
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii')
+    const data = buf.subarray(offset + 8, offset + 8 + len)
+    if (type === 'IDAT') idatChunks.push(data)
+    else if (type === 'IEND') break
+    offset += 12 + len
+  }
+  if (idatChunks.length === 0) {
+    throw new SmokeStageError(EXIT.NO_WINDOW, `${pngPath} 无 IDAT 数据`)
+  }
+  const compressed = Buffer.concat(idatChunks)
+  let raw
+  try { raw = zlib.inflateSync(compressed) }
+  catch (e) {
+    throw new SmokeStageError(EXIT.NO_WINDOW, `${pngPath} IDAT 解压失败: ${e.message}`)
+  }
+  const bpp = channels
+  const stride = w * bpp
+  // 解码后 raw 必须 = h * (stride + 1) 字节(filter 字节 + 行数据)
+  if (raw.length < h * (stride + 1)) {
+    throw new SmokeStageError(EXIT.NO_WINDOW,
+      `${pngPath} IDAT 解压后长度 ${raw.length} < 期望 ${h * (stride + 1)}`)
+  }
+  const pixels = _unfilterPngScanlines(raw, w, h, bpp)
+  const totalPixels = w * h
+  const sampleCount = Math.min(1000, totalPixels)
+  const colorSet = new Set()
+  let white = 0, black = 0, transparent = 0
+  for (let i = 0; i < sampleCount; i++) {
+    const pixelIdx = totalPixels > 1 ? Math.floor(i * (totalPixels - 1) / (sampleCount - 1)) : 0
+    const y = Math.floor(pixelIdx / w)
+    const x = pixelIdx - y * w
+    const off = y * stride + x * bpp
+    let r = 0, g = 0, b = 0, a = 255
+    if (channels >= 3) { r = pixels[off]; g = pixels[off + 1]; b = pixels[off + 2] }
+    else { r = g = b = pixels[off] }
+    if (channels === 4) a = pixels[off + 3]
+    if (a === 0) transparent++
+    if (r === 255 && g === 255 && b === 255) white++
+    if (r === 0 && g === 0 && b === 0) black++
+    colorSet.add(`${r},${g},${b}`)
+  }
+  if (colorSet.size <= 2) {
+    throw new SmokeStageError(EXIT.NO_WINDOW,
+      `${pngPath} 仅 ${colorSet.size} 种唯一色,Renderer 全色/单色: ${[...colorSet].join(' | ')}`)
+  }
+  const dominatedRatio = 0.95
+  const total = Math.max(1, sampleCount)
+  if (white / total >= dominatedRatio) {
+    throw new SmokeStageError(EXIT.NO_WINDOW, `${pngPath} 95%+ 全白(${white}/${total})`)
+  }
+  if (black / total >= dominatedRatio) {
+    throw new SmokeStageError(EXIT.NO_WINDOW, `${pngPath} 95%+ 全黑(${black}/${total})`)
+  }
+  if (channels === 4 && transparent / total >= dominatedRatio) {
+    throw new SmokeStageError(EXIT.NO_WINDOW, `${pngPath} 95%+ 全透明(${transparent}/${total})`)
+  }
+  console.log(`[smoke] ✓ PNG ${w}x${h} 采样 ${sampleCount} 像素, ${colorSet.size} 种唯一色,白=${white} 黑=${black} 透明=${transparent}`)
+}
+
 // ── 工具:录 Home(userData) 快照 ───────────────────
+// P0-3 §3:三文件快照 - jobs.db(真正存放 apiQueue 任务;sqlite3 -readonly 强校验)
+//         qingyu.db(Electron 主进程建表;不存在不报错)
+//         logs/python-service.log(运行时日志)
 async function snapshotFormalUserData() {
   const formal = path.join(os.homedir(), 'Library', 'Application Support', 'qingyu-clone')
-  const snap = { path: formal, dbMtime: null, dbSize: null, dbCount: null, logMtime: null }
-  try {
-    const dbPath = path.join(formal, 'qingyu.db')
-    if (fs.existsSync(dbPath)) {
-      const st = fs.statSync(dbPath)
-      snap.dbMtime = st.mtimeMs
-      snap.dbSize = st.size
-      // 计数 jobs 表行数(只有 SQLite 才能读)
-      try {
-        const out = execSync(
-          `sqlite3 "${dbPath}" "SELECT COUNT(*) FROM jobs;"`,
-          { encoding: 'utf-8' },
-        )
-        snap.dbCount = parseInt(out.trim(), 10)
-      } catch {
-        snap.dbCount = null
+  const snap = {
+    jobsDb:   { exists: false, mtime: null, size: null, count: null },
+    qingyuDb: { exists: false, mtime: null, size: null },
+    log:      { exists: false, mtime: null },
+  }
+  // jobs.db(P0-3 §3.3:强校验)
+  const jobsPath = path.join(formal, 'jobs.db')
+  if (fs.existsSync(jobsPath)) {
+    const st = fs.statSync(jobsPath)
+    snap.jobsDb = { exists: true, mtime: st.mtimeMs, size: st.size, count: null }
+    try {
+      const out = execSync(
+        `sqlite3 -readonly -separator '|' "${jobsPath}" "SELECT COUNT(*) FROM jobs;"`,
+        { encoding: 'utf-8' }
+      ).trim()
+      const n = parseInt(out, 10)
+      if (!Number.isFinite(n)) {
+        throw new SmokeStageError(EXIT.FATAL, `jobs.db COUNT(*) 不是数字: "${out}"`)
       }
+      snap.jobsDb.count = n
+    } catch (e) {
+      if (e instanceof SmokeStageError) throw e
+      throw new SmokeStageError(EXIT.FATAL, `jobs.db 不可读: ${e.message}`)
     }
-    const logPath = path.join(formal, 'logs', 'python-service.log')
-    if (fs.existsSync(logPath)) {
-      snap.logMtime = fs.statSync(logPath).mtimeMs
-    }
-  } catch {}
+  }
+  // qingyu.db
+  const qingyuPath = path.join(formal, 'qingyu.db')
+  if (fs.existsSync(qingyuPath)) {
+    const st = fs.statSync(qingyuPath)
+    snap.qingyuDb = { exists: true, mtime: st.mtimeMs, size: st.size }
+  }
+  // log
+  const logPath = path.join(formal, 'logs', 'python-service.log')
+  if (fs.existsSync(logPath)) {
+    snap.log = { exists: true, mtime: fs.statSync(logPath).mtimeMs }
+  }
   return snap
 }
 
-function diffFormalUserData(before, after, label) {
+function diffFormalUserData(before, after, label = '正式 userData') {
   const issues = []
-  if (before.dbMtime && after.dbMtime && Math.abs(before.dbMtime - after.dbMtime) > 5) {
-    issues.push(`${label}: qingyu.db mtime 改变 ${before.dbMtime} → ${after.dbMtime}`)
+  const dbBefore = before.jobsDb
+  const dbAfter = after.jobsDb
+  if (dbBefore.exists && dbAfter.exists) {
+    if (Math.abs((dbBefore.mtime || 0) - (dbAfter.mtime || 0)) > 5) {
+      issues.push(`${label}: jobs.db mtime 改变 ${dbBefore.mtime} → ${dbAfter.mtime}`)
+    }
+    if (dbBefore.size !== dbAfter.size) {
+      issues.push(`${label}: jobs.db size 改变 ${dbBefore.size} → ${dbAfter.size}`)
+    }
+    if (dbBefore.count !== null && dbAfter.count !== null && dbBefore.count !== dbAfter.count) {
+      issues.push(`${label}: jobs.db count 改变 ${dbBefore.count} → ${dbAfter.count}`)
+    }
   }
-  if (before.dbSize !== null && after.dbSize !== null && before.dbSize !== after.dbSize) {
-    issues.push(`${label}: qingyu.db 大小改变 ${before.dbSize} → ${after.dbSize}`)
+  const qBefore = before.qingyuDb
+  const qAfter = after.qingyuDb
+  if (qBefore.exists && qAfter.exists) {
+    if (Math.abs((qBefore.mtime || 0) - (qAfter.mtime || 0)) > 5) {
+      issues.push(`${label}: qingyu.db mtime 改变`)
+    }
+    if (qBefore.size !== qAfter.size) {
+      issues.push(`${label}: qingyu.db size 改变 ${qBefore.size} → ${qAfter.size}`)
+    }
   }
-  if (before.dbCount !== null && after.dbCount !== null && before.dbCount !== after.dbCount) {
-    issues.push(`${label}: jobs.db 计数改变 ${before.dbCount} → ${after.dbCount}`)
-  }
-  if (before.logMtime && after.logMtime && Math.abs(before.logMtime - after.logMtime) > 5) {
+  const lBefore = before.log
+  const lAfter = after.log
+  if (lBefore.exists && lAfter.exists && Math.abs((lBefore.mtime || 0) - (lAfter.mtime || 0)) > 5) {
     issues.push(`${label}: python-service.log mtime 改变`)
   }
   return issues
 }
 
-// ── 主流程 ───────────────────────────────────────
-async function main() {
-  const args = parseArgs(process.argv)
+function printFormalUserDataSnapshot(snap, label) {
+  console.log(`[smoke] 正式 ${label}:`)
+  if (snap.jobsDb.exists) {
+    console.log(`        jobs.db: count=${snap.jobsDb.count} mtime=${snap.jobsDb.mtime} size=${snap.jobsDb.size}`)
+  } else {
+    console.log(`        jobs.db: (不存在)`)
+  }
+  if (snap.qingyuDb.exists) {
+    console.log(`        qingyu.db: mtime=${snap.qingyuDb.mtime} size=${snap.qingyuDb.size}`)
+  } else {
+    console.log(`        qingyu.db: (不存在)`)
+  }
+  if (snap.log.exists) {
+    console.log(`        logs/python-service.log: mtime=${snap.log.mtime}`)
+  } else {
+    console.log(`        logs/python-service.log: (不存在)`)
+  }
+}
 
+// ── 主流程(P0-2:try/finally + 异常式) ────────────
+async function runSmokeStages(ctx, args) {
   // §2.1 确认端口空闲
   await ensurePortFree(args.port)
 
   // 找 .app
   const appPath = await findApp(args.app)
   if (!appPath) {
-    console.error('找不到 .app;请先 npm run build:desktop 或用 --app 指定')
-    process.exit(EXIT.APP_NOT_FOUND)
+    throw new SmokeStageError(EXIT.APP_NOT_FOUND, '找不到 .app;请先 npm run build:desktop 或用 --app 指定')
   }
+  ctx.appPath = appPath
   console.log(`[smoke] App: ${appPath}`)
 
   // 临时 userData
   const userData = args.userData
     || (await fsp.mkdtemp(path.join(os.tmpdir(), 'qingyu-r2fix1-userdata-')))
   await fsp.mkdir(userData, { recursive: true })
+  ctx.userData = userData
   console.log(`[smoke] userData: ${userData}`)
 
   // §2.2 录正式 userData 快照
   const formalBefore = await snapshotFormalUserData()
-  console.log(`[smoke] 正式 jobs.db 计数(测试前): ${formalBefore.dbCount}`)
+  printFormalUserDataSnapshot(formalBefore, '测试前')
 
   // 干净 PATH(只剩系统 PATH,没有 Homebrew 等)
   const cleanPath = '/usr/bin:/bin:/usr/sbin:/sbin'
@@ -317,13 +571,13 @@ async function main() {
   // 准备 output 目录
   const outDir = path.join(PROJECT_ROOT, 'output', 'playwright', 'r2-fix1')
   await fsp.mkdir(outDir, { recursive: true })
+  ctx.outDir = outDir
 
   // 启动 .app
   const binName = path.basename(appPath, '.app')   // "宝哥智能体"
   const binary = path.join(appPath, 'Contents', 'MacOS', binName)
   if (!fs.existsSync(binary)) {
-    console.error(`[smoke] 找不到 App 可执行: ${binary}`)
-    process.exit(EXIT.APP_NOT_FOUND)
+    throw new SmokeStageError(EXIT.APP_NOT_FOUND, `找不到 App 可执行: ${binary}`)
   }
   console.log(`[smoke] 启动 App: ${binary}`)
 
@@ -336,53 +590,39 @@ async function main() {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
-
+  ctx.proc = proc
   proc.stdout.on('data', (d) => process.stdout.write('[app:out] ' + d))
   proc.stderr.on('data', (d) => process.stderr.write('[app:err] ' + d))
 
   // §2.4 等 /health(应拿 embedded runtime 签名)
+  checkFailAfter('health')
   console.log(`[smoke] 等待 /health (≤ ${args.timeoutMs / 1000}s) ...`)
   const h = await waitForHealth(args.port, args.timeoutMs, 'embedded')
   if (!h.ok) {
-    console.error(`[smoke] ✗ /health 未就绪或签名不符: ${h.error}`)
-    killAppProc(proc)
-    process.exit(EXIT.HEALTH_FAIL)
+    throw new SmokeStageError(EXIT.HEALTH_FAIL, `/health 未就绪或签名不符: ${h.error}`)
   }
+  ctx.health = h
   console.log(`[smoke] ✓ /health 签名 OK:`)
   console.log(JSON.stringify(h.body, null, 2))
 
   // §2.5 Python PID 路径断言
-  const pyChk = assertPythonInApp(appPath)
+  checkFailAfter('python')
+  const pyChk = assertPythonInApp(appPath, proc.pid)
   if (!pyChk.ok) {
-    console.error(`[smoke] ✗ ${pyChk.error}`)
-    killAppProc(proc)
-    process.exit(EXIT.PYTHON_NOT_IN_APP)
+    throw new SmokeStageError(EXIT.PYTHON_NOT_IN_APP, pyChk.error)
   }
+  ctx.pyChk = pyChk
   console.log(`[smoke] ✓ Python PID=${pyChk.pid} 路径在 .app 内`)
   console.log(`        ${pyChk.command.slice(0, 200)}`)
 
-  // §2.6 Renderer / 首页截图
-  // 通过截屏方式获取首页(App 渲染到屏幕后截屏保存)
-  console.log('[smoke] 等首页渲染(给 5s 让 React/Vue mount) ...')
-  await new Promise(r => setTimeout(r, 5000))
-  // 截屏
-  const screenshotPath = path.join(outDir, 'app-home.png')
-  try {
-    execSync(`screencapture -x -o -t png "${screenshotPath}"`, { stdio: 'ignore' })
-    const st = fs.statSync(screenshotPath)
-    console.log(`[smoke] ✓ 首页截图: ${screenshotPath} (${st.size} bytes)`)
-    if (st.size < 1024) {
-      console.error('[smoke] ✗ 首页截图太小,可能白屏')
-      killAppProc(proc)
-      process.exit(EXIT.NO_WINDOW)
-    }
-  } catch (e) {
-    console.error('[smoke] ✗ 截屏失败:', e.message)
-    killAppProc(proc)
-    process.exit(EXIT.NO_WINDOW)
-  }
+  // §2.6 Renderer 真实截图 + 钩子 marker(P0-4)
+  checkFailAfter('screenshot')
+  console.log('[smoke] 等待 Renderer 证据 (≤ 15s) ...')
+  const renderer = await waitForRenderer(ctx.evidenceDir, 15000)
+  console.log(`[smoke] ✓ Renderer 证据 OK: ${renderer.pngBytes} bytes, URL=${renderer.meta.url}`)
 
   // §2.7 fakePipelineModule.rewrite_text
+  checkFailAfter('rewrite')
   console.log('\n[smoke] §2.7 fakePipelineModule.rewrite_text')
   const c1 = await httpPost('127.0.0.1', args.port, '/call', {
     moduleName: 'fakePipelineModule',
@@ -391,14 +631,13 @@ async function main() {
   }, 30000)
   console.log(JSON.stringify(c1, null, 2))
   if (c1.status !== 200 || !c1.body?.success) {
-    console.error('[smoke] ✗ rewrite_text 失败')
-    killAppProc(proc)
-    process.exit(EXIT.REWRITE_FAIL)
+    throw new SmokeStageError(EXIT.REWRITE_FAIL, 'rewrite_text 失败')
   }
   const rewritten = c1.body.rewritten || ''
   console.log(`[smoke] ✓ rewrite_text 产出 ${rewritten.length} 字`)
 
   // §2.8 fakePipelineModule.synthesize_audio
+  checkFailAfter('tts')
   console.log('\n[smoke] §2.8 fakePipelineModule.synthesize_audio')
   const audioOutDir = path.join(userData, 'fake_audio')
   await fsp.mkdir(audioOutDir, { recursive: true })
@@ -409,20 +648,17 @@ async function main() {
   }, 60000)
   console.log(JSON.stringify(c2, null, 2))
   if (c2.status !== 200 || !c2.body?.success || !c2.body?.output_path) {
-    console.error('[smoke] ✗ synthesize_audio 失败')
-    killAppProc(proc)
-    process.exit(EXIT.TTS_FAIL)
+    throw new SmokeStageError(EXIT.TTS_FAIL, 'synthesize_audio 失败')
   }
   const audioPath = c2.body.output_path
   const audioDuration = c2.body.duration
   console.log(`[smoke] ✓ TTS: ${audioPath} (${audioDuration}s)`)
   if (audioDuration < 2 || audioDuration > 10) {
-    console.error(`[smoke] ✗ TTS 音频时长 ${audioDuration}s 不在 2-10s 范围内`)
-    killAppProc(proc)
-    process.exit(EXIT.TTS_FAIL)
+    throw new SmokeStageError(EXIT.TTS_FAIL, `TTS 音频时长 ${audioDuration}s 不在 2-10s 范围内`)
   }
 
   // §2.9 fakeHeygenModule.generate_digital_human_job
+  checkFailAfter('avatar')
   console.log('\n[smoke] §2.9 fakeHeygenModule.generate_digital_human_job')
   const avatarOutDir = path.join(userData, 'fake_avatar')
   await fsp.mkdir(avatarOutDir, { recursive: true })
@@ -441,14 +677,13 @@ async function main() {
   }, 90000)
   console.log(JSON.stringify(c3, null, 2))
   if (c3.status !== 200 || !c3.body?.success || !c3.body?.output_file) {
-    console.error('[smoke] ✗ generate_digital_human_job 失败')
-    killAppProc(proc)
-    process.exit(EXIT.AVATAR_FAIL)
+    throw new SmokeStageError(EXIT.AVATAR_FAIL, 'generate_digital_human_job 失败')
   }
   const avatarPath = c3.body.output_file
   console.log(`[smoke] ✓ 数字人视频: ${avatarPath} (${c3.body.duration}s)`)
 
   // §2.10 videoComposeModule.compose
+  checkFailAfter('compose')
   console.log('\n[smoke] §2.10 videoComposeModule.compose')
   const finalOutDir = path.join(userData, 'final')
   await fsp.mkdir(finalOutDir, { recursive: true })
@@ -472,25 +707,20 @@ async function main() {
   }, 120000)
   console.log(JSON.stringify(c4, null, 2))
   if (c4.status !== 200 || !c4.body?.outputFile) {
-    console.error('[smoke] ✗ compose 失败')
-    killAppProc(proc)
-    process.exit(EXIT.COMPOSE_FAIL)
+    throw new SmokeStageError(EXIT.COMPOSE_FAIL, 'compose 失败')
   }
   const composedPath = c4.body.outputFile
   if (!fs.existsSync(composedPath)) {
-    console.error(`[smoke] ✗ compose 报告产出但文件不存在: ${composedPath}`)
-    killAppProc(proc)
-    process.exit(EXIT.COMPOSE_FAIL)
+    throw new SmokeStageError(EXIT.COMPOSE_FAIL, `compose 报告产出但文件不存在: ${composedPath}`)
   }
   console.log(`[smoke] ✓ 最终 MP4: ${composedPath} (${fs.statSync(composedPath).size} bytes)`)
 
   // §2.11 bundled ffprobe 验证 H.264 + AAC + 720x1280 + 2-10s
+  checkFailAfter('ffprobe')
   console.log('\n[smoke] §2.11 bundled ffprobe 验证最终 MP4')
   const ffprobeBin = bundleFfprobe(appPath)
   if (!fs.existsSync(ffprobeBin)) {
-    console.error(`[smoke] ✗ bundled ffprobe 不存在: ${ffprobeBin}`)
-    killAppProc(proc)
-    process.exit(EXIT.FFPROBE_FAIL)
+    throw new SmokeStageError(EXIT.FFPROBE_FAIL, `bundled ffprobe 不存在: ${ffprobeBin}`)
   }
   let probeJson
   try {
@@ -500,9 +730,7 @@ async function main() {
     )
     probeJson = JSON.parse(out)
   } catch (e) {
-    console.error('[smoke] ✗ ffprobe 失败:', e.message)
-    killAppProc(proc)
-    process.exit(EXIT.FFPROBE_FAIL)
+    throw new SmokeStageError(EXIT.FFPROBE_FAIL, `ffprobe 失败: ${e.message}`)
   }
   const streams = probeJson.streams || []
   const vStream = streams.find(s => s.codec_type === 'video')
@@ -526,24 +754,25 @@ async function main() {
   if (failures.length > 0) {
     console.error('[smoke] ✗ ffprobe 硬指标未通过:')
     for (const f of failures) console.error(`        - ${f}`)
-    // 保存 ffprobe 输出供诊断
     await fsp.writeFile(path.join(outDir, 'final-ffprobe.json'), JSON.stringify(probeJson, null, 2))
-    killAppProc(proc)
-    process.exit(EXIT.FFPROBE_FAIL)
+    throw new SmokeStageError(EXIT.FFPROBE_FAIL, failures.join('; '))
   }
   console.log('[smoke] ✓ H.264 + AAC + 720x1280 + 时长合格')
   await fsp.writeFile(path.join(outDir, 'final-ffprobe.json'), JSON.stringify(probeJson, null, 2))
 
   // §2.12 关 App + 验证自启 Python 子进程退出(按 PID,不杀全局)
+  // 关键:必须先杀 App,App before-quit 会 SIGTERM 自己启动的 Python 子进程;然后再等 Python 退。
+  // 注意:killAppProc 也会由 cleanupAll (finally) 兜底 SIGKILL,这里用 SIGTERM 让 App 优雅退出。
   console.log('\n[smoke] §2.12 关闭 App + 按 PID 验 Python 子进程退出')
   const pythonPid = pyChk.pid
-  killAppProc(proc)
-  // 等最多 8 秒让子进程退出
+  // 1) 先 SIGTERM App,触发它的 before-quit → stopPythonService (SIGTERM)
+  if (ctx.proc) { try { ctx.proc.kill('SIGTERM') } catch {} }
+  // 2) 等最多 10 秒让 Python 子进程退出(走 SIGTERM → SIGKILL 3 秒升级)
   let leaked = false
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < 20; i++) {
     await new Promise(r => setTimeout(r, 500))
     try {
-      const stillAlive = execSync(`kill -0 ${pythonPid} 2>&1`, { encoding: 'utf-8' })
+      execSync(`kill -0 ${pythonPid} 2>&1`, { encoding: 'utf-8' })
       // kill -0 成功 = 进程还活着
     } catch {
       // 进程已退出
@@ -553,26 +782,29 @@ async function main() {
     leaked = true
   }
   if (leaked) {
-    console.error(`[smoke] ✗ Python 子进程 PID=${pythonPid} 关闭 App 后仍存活`)
-    // 仅杀该 PID,不杀全局
+    // 仅杀该 PID,不杀全局(避免影响宿主上其它 qingyu-python-service)
     try { execSync(`kill -KILL ${pythonPid}`, { stdio: 'ignore' }) } catch {}
-    process.exit(EXIT.SUBPROC_LEAK)
+    throw new SmokeStageError(EXIT.SUBPROC_LEAK, `Python 子进程 PID=${pythonPid} 关闭 App 后仍存活`)
   }
   console.log(`[smoke] ✓ Python 子进程 PID=${pythonPid} 已退出(按 PID 清理,未 pkill 全局)`)
 
   // §2.13 陌生端口保护测试
   if (!args.skipForeignTest) {
+    checkFailAfter('foreign')
     console.log('\n[smoke] §2.13 陌生端口保护')
     const server = http.createServer((_req, res) => res.writeHead(200, { 'Content-Type': 'application/json' })
       .end(JSON.stringify({ status: 'alive', service: 'someone-else', api_version: 99 })))
     await new Promise((resolve) => server.listen(args.port, '127.0.0.1', resolve))
+    ctx.foreignServer = server
     console.log(`[smoke] 陌生服务占 ${args.port},返回非青羽签名`)
 
     const userData2 = await fsp.mkdtemp(path.join(os.tmpdir(), 'qingyu-r2fix1-foreign-'))
+    ctx.userData2 = userData2
     const proc2 = spawn(binary, [`--user-data-dir=${userData2}`], {
       env: { ...process.env, QINGYU_APP_USER_DATA: userData2, PATH: cleanPath },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    ctx.proc2 = proc2
     proc2.stdout.on('data', (d) => process.stdout.write('[app2:out] ' + d))
     proc2.stderr.on('data', (d) => process.stderr.write('[app2:err] ' + d))
 
@@ -588,48 +820,51 @@ async function main() {
       }
     } catch {}
     if (!foreignStillAlive) {
-      console.error('[smoke] ✗ 端口被陌生服务占时,App 不应接管,但 /health 已是青羽')
-      try { proc2.kill('SIGKILL') } catch {}
-      try { server.close() } catch {}
-      process.exit(EXIT.FOREIGN_BYPASS)
+      throw new SmokeStageError(EXIT.FOREIGN_BYPASS, '端口被陌生服务占时,App 不应接管,但 /health 已是青羽')
     }
     console.log('[smoke] ✓ 端口被陌生服务占时 App 拒绝(没接管,没杀对方)')
-
-    try { proc2.kill('SIGKILL') } catch {}
-    try { server.close() } catch {}
-    await new Promise((r) => setTimeout(r, 1500))
   }
 
   // §2.14 关闭陌生服务后再次启动 App,确认正常
   if (!args.skipForeignTest) {
     console.log('\n[smoke] §2.14 陌生服务关闭后,再次启动 App')
+    // 先关闭 step 13 的陌生 server,腾出 15888 给 proc3
+    if (ctx.foreignServer) {
+      await new Promise((resolve) => ctx.foreignServer.close(() => resolve()))
+      ctx.foreignServer = null
+      // 等端口真正被释放(SO_REUSEADDR 可能让 listen 立刻成功)
+      await new Promise((r) => setTimeout(r, 500))
+      console.log('[smoke] 陌生服务已关闭')
+    }
     const userData3 = await fsp.mkdtemp(path.join(os.tmpdir(), 'qingyu-r2fix1-second-'))
+    ctx.userData3 = userData3
     const proc3 = spawn(binary, [`--user-data-dir=${userData3}`], {
       env: { ...process.env, QINGYU_APP_USER_DATA: userData3, PATH: cleanPath },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    ctx.proc3 = proc3
     proc3.stdout.on('data', (d) => process.stdout.write('[app3:out] ' + d))
     proc3.stderr.on('data', (d) => process.stderr.write('[app3:err] ' + d))
     const h3 = await waitForHealth(args.port, args.timeoutMs, 'embedded')
     if (!h3.ok) {
-      console.error(`[smoke] ✗ 第二次启动 /health 未通过: ${h3.error}`)
-      killAppProc(proc3)
-      process.exit(EXIT.HEALTH_FAIL)
+      throw new SmokeStageError(EXIT.HEALTH_FAIL, `第二次启动 /health 未通过: ${h3.error}`)
     }
     console.log('[smoke] ✓ 第二次启动 /health 通过')
-    killAppProc(proc3)
-    await new Promise(r => setTimeout(r, 3000))
   }
 
   // §2.15 正式 userData 未被修改
+  checkFailAfter('userdata')
   console.log('\n[smoke] §2.15 验证正式 userData 未被污染')
   const formalAfter = await snapshotFormalUserData()
-  console.log(`[smoke] 正式 jobs.db 计数(测试后): ${formalAfter.dbCount}`)
+  printFormalUserDataSnapshot(formalAfter, '测试后')
+  if (formalBefore.jobsDb.count !== null && formalAfter.jobsDb.count !== null) {
+    console.log(`[smoke] jobs.db count: ${formalBefore.jobsDb.count} -> ${formalAfter.jobsDb.count} ${formalBefore.jobsDb.count === formalAfter.jobsDb.count ? '(no change)' : '(CHANGED!)'}`)
+  }
   const leaks = diffFormalUserData(formalBefore, formalAfter, '正式 userData')
   if (leaks.length > 0) {
     console.error('[smoke] ✗ 正式 userData 被修改:')
     for (const l of leaks) console.error(`        - ${l}`)
-    process.exit(EXIT.USERDATA_LEAK)
+    throw new SmokeStageError(EXIT.USERDATA_LEAK, leaks.join('; '))
   }
   console.log('[smoke] ✓ 正式 userData 未被修改')
 
@@ -639,20 +874,99 @@ async function main() {
     `python_pid=${pyChk.pid}\npython_cmd=${pyChk.command}\n`)
   await fsp.writeFile(path.join(outDir, 'compose-result.json'), JSON.stringify(c4.body, null, 2))
   await fsp.writeFile(path.join(outDir, 'userdata.txt'),
-    `temp_userData=${userData}\nformal_userData=${formalBefore.path}\n`)
+    `temp_userData=${userData}\nformal_userData=${path.join(os.homedir(), 'Library', 'Application Support', 'qingyu-clone')}\n`)
 
   console.log('\n[smoke] ✓ 全部通过')
-  if (!args.keep) {
-    // 保留 userData 30 秒,方便诊断
-    setTimeout(() => {
-      try { execSync(`rm -rf "${userData}"`, { stdio: 'ignore' }) } catch {}
-    }, 30000)
+  // 临时目录清理交给 cleanupAll (finally)
+  return EXIT.OK
+}
+
+// ── 统一清场(finally 调用) ────────────────────────
+async function cleanupAll(ctx, args) {
+  // 1) proc3 → 2) proc2 → 3) proc → 4) foreignServer → 5) tmpdirs → 6) 最终断言
+  const procs = [ctx.proc3, ctx.proc2, ctx.proc].filter(Boolean)
+  for (const p of procs) {
+    try { p.kill('SIGTERM') } catch {}
   }
-  process.exit(EXIT.OK)
+  // 等 3 秒后 SIGKILL 兜底
+  await new Promise(r => setTimeout(r, 3000))
+  for (const p of procs) {
+    try { p.kill('SIGKILL') } catch {}
+  }
+  // 4) foreign server
+  if (ctx.foreignServer) {
+    try { await new Promise(r => ctx.foreignServer.close(r)) } catch {}
+  }
+  // 5) tmpdirs(P1-1)
+  const tempDirs = [ctx.userData, ctx.userData2, ctx.userData3].filter(Boolean)
+  if (args.keep) {
+    for (const d of tempDirs) console.log(`[smoke] --keep: 保留临时目录 ${d}`)
+  } else {
+    for (const d of tempDirs) {
+      try { await fsp.rm(d, { recursive: true, force: true }) }
+      catch (e) { console.warn(`[smoke] 临时目录 ${d} 删除失败: ${e.message}`) }
+    }
+  }
+  // 6) 最终断言
+  await assertNoLeftovers(procs, args.port)
+}
+
+async function assertNoLeftovers(procs, port) {
+  // 15888 必须空闲
+  let portBusy = false
+  try {
+    const out = execSync(`lsof -nP -iTCP:${port} -sTCP:LISTEN -F p`, { encoding: 'utf-8' })
+    portBusy = out.split('\n').some(l => /^p\d+$/.test(l.trim()))
+  } catch { portBusy = false }
+  if (portBusy) {
+    console.error(`[smoke] ✗ 端口 ${port} 仍被 LISTEN 占用`)
+  }
+  // 我们创建的 PID 必须都已退出
+  for (const p of procs) {
+    try {
+      execSync(`kill -0 ${p.pid}`, { stdio: 'ignore' })
+      console.error(`[smoke] ✗ 子进程 PID=${p.pid} 仍存活`)
+      try { execSync(`kill -KILL ${p.pid}`, { stdio: 'ignore' }) } catch {}
+    } catch {
+      // 进程已退出 - 正常
+    }
+  }
+}
+
+async function main() {
+  const args = parseArgs(process.argv)
+  const evidenceDir = process.env.QINGYU_SMOKE_EVIDENCE_DIR || null
+
+  const ctx = {
+    proc: null, proc2: null, proc3: null,
+    foreignServer: null,
+    userData: null, userData2: null, userData3: null,
+    appPath: null,
+    pyChk: null,
+    health: null,
+    outDir: null,
+    evidenceDir,
+  }
+  let exitCode = EXIT.OK
+  try {
+    exitCode = await runSmokeStages(ctx, args)
+  } catch (e) {
+    if (e instanceof SmokeStageError) {
+      console.error(`[smoke] ✗ 阶段失败 [code=${e.code}]: ${e.message}`)
+      exitCode = e.code
+    } else {
+      console.error('[smoke] FATAL:', e.message)
+      console.error(e.stack)
+      exitCode = EXIT.FATAL
+    }
+  } finally {
+    await cleanupAll(ctx, args)
+  }
+  process.exit(exitCode)
 }
 
 main().catch((e) => {
-  console.error('FATAL:', e.message)
+  console.error('FATAL (unhandled):', e.message)
   console.error(e.stack)
   process.exit(EXIT.FATAL)
 })
