@@ -1,6 +1,6 @@
 {
   "_schema_version": "1.0",
-  "_doc": "R3a 资源来源与授权登记。每个 local asset 必须有恰好一条记录,字段含 sha256/source_type/source_url/license/attribution_required/retrieved_at/notes。source_type 仅允许 original / user_authorized / redistributable_stock;本轮所有 R3a 新增素材均为 original(程序生成)。",
+  "_doc": "R3 资源来源与授权登记。每个 local asset 必须有恰好一条记录,字段含 sha256/source_type/source_url/license/attribution_required/retrieved_at/notes。source_type 仅允许 original / user_authorized / redistributable_stock。本文件覆盖 7b9178c:R3a 6 条 original 资产(BGM sine wave + 背景纯色 JPG)是链路测试占位,不是真实可用资源;产品验收未通过,R3b 等待用户授权素材。",
   "assets": [
     {
       "resource_id": "bgm_demo_calm",
@@ -11,7 +11,7 @@
       "license": "原创,项目内自有,可随桌面应用再分发",
       "attribution_required": false,
       "retrieved_at": "2026-07-12",
-      "notes": "440Hz sine wave + tremolo,30 秒,ffmpeg lavfi 生成,作为轻快/情绪演示音轨;不是真人音乐,无版权风险"
+      "notes": "440Hz sine wave + tremolo,30 秒,ffmpeg lavfi 生成。诚实状态:仅作音频解码链路与 ffprobe 校验,**不是真实可用 BGM**;R3b 待用户提供 user_authorized 或 redistributable_stock 真实音乐"
     },
     {
       "resource_id": "bgm_demo_upbeat",
@@ -22,7 +22,7 @@
       "license": "原创,项目内自有,可随桌面应用再分发",
       "attribution_required": false,
       "retrieved_at": "2026-07-12",
-      "notes": "523Hz sine wave + tremolo,30 秒,ffmpeg lavfi 生成,作为节奏/活泼演示音轨;不是真人音乐,无版权风险"
+      "notes": "523Hz sine wave + tremolo,30 秒,ffmpeg lavfi 生成。诚实状态:仅作音频解码链路与 ffprobe 校验,**不是真实可用 BGM**;R3b 待用户提供 user_authorized 或 redistributable_stock 真实音乐"
     },
     {
       "resource_id": "bgm_demo_focused",
@@ -33,7 +33,7 @@
       "license": "原创,项目内自有,可随桌面应用再分发",
       "attribution_required": false,
       "retrieved_at": "2026-07-12",
-      "notes": "349Hz sine wave + tremolo,30 秒,ffmpeg lavfi 生成,作为专注/课程演示音轨;不是真人音乐,无版权风险"
+      "notes": "349Hz sine wave + tremolo,30 秒,ffmpeg lavfi 生成。诚实状态:仅作音频解码链路与 ffprobe 校验,**不是真实可用 BGM**;R3b 待用户提供 user_authorized 或 redistributable_stock 真实音乐"
     },
     {
       "resource_id": "bg_demo_office_blue",
@@ -44,7 +44,7 @@
       "license": "原创,项目内自有,可随桌面应用再分发",
       "attribution_required": false,
       "retrieved_at": "2026-07-12",
-      "notes": "1080x1920 纯色 #1e3a8a JPG,ffmpeg color filter 生成,演示用办公室/商务蓝背景;不是真实摄影,无版权风险"
+      "notes": "1080x1920 纯色 #1e3a8a JPG,ffmpeg color filter 生成。诚实状态:仅作图像解码链路与 ffprobe 校验,标签'办公室/商务'是文件名标注,**不是真实办公室场景图**;R3b 待用户提供 user_authorized 或 redistributable_stock 真实摄影/插画"
     },
     {
       "resource_id": "bg_demo_lifestyle_teal",
@@ -55,7 +55,7 @@
       "license": "原创,项目内自有,可随桌面应用再分发",
       "attribution_required": false,
       "retrieved_at": "2026-07-12",
-      "notes": "1080x1920 纯色 #0f766e JPG,ffmpeg color filter 生成,演示用生活方式/青绿背景;不是真实摄影,无版权风险"
+      "notes": "1080x1920 纯色 #0f766e JPG,ffmpeg color filter 生成。诚实状态:仅作图像解码链路与 ffprobe 校验,标签'生活方式'是文件名标注,**不是真实生活方式场景图**;R3b 待用户提供 user_authorized 或 redistributable_stock 真实摄影/插画"
     },
     {
       "resource_id": "bg_demo_classroom_brown",
@@ -66,13 +66,35 @@
       "license": "原创,项目内自有,可随桌面应用再分发",
       "attribution_required": false,
       "retrieved_at": "2026-07-12",
-      "notes": "1080x1920 纯色 #7c2d12 JPG,ffmpeg color filter 生成,演示用教室/暖棕背景;不是真实摄影,无版权风险"
+      "notes": "1080x1920 纯色 #7c2d12 JPG,ffmpeg color filter 生成。诚实状态:仅作图像解码链路与 ffprobe 校验,标签'教室'是文件名标注,**不是真实课堂场景图**;R3b 待用户提供 user_authorized 或 redistributable_stock 真实摄影/插画"
     }
   ],
   "blockers": [
     {
       "category": "数字人演示视频",
-      "reason": "无法在无授权情况下生成可识别人物视频;SHOOTING_GUIDE.md 描述需要拍摄真人。R3a 收缩 avatars manifest 到 0 个本地数字人,UI 显示'上传你的授权素材'入口;真实数字人素材需用户后续拍摄或采购授权素材后入库。"
+      "id": "avatar_blocker",
+      "status": "未交付,任务书 §2 基线 ≥3 未满足",
+      "reason": "无法在无授权情况下生成可识别人物视频;SHOOTING_GUIDE.md 描述需要拍摄真人。R3a 收缩 avatars manifest 到 0 个本地数字人,UI 显示'上传你的授权素材'入口;真实数字人素材需用户后续拍摄或采购 user_authorized 授权素材后入库。",
+      "解锁条件": "用户提供 ≥3 段 720x1280 5-8 秒 H.264 半身口播视频 + 书面授权(明确可随桌面应用再分发);登记 source_type=user_authorized 并补全 sha256/license/notes"
+    },
+    {
+      "category": "BGM 真实音乐",
+      "id": "audio_quality",
+      "status": "未达标,仅链路测试音",
+      "reason": "现有 3 个 BGM(calm/upbeat/focused)是 ffmpeg 生成的 349/440/523Hz 单音 sine wave + tremolo,只用于校验音频解码链路和 ffprobe 校验,**不是用户可作为口播视频配乐的真实音乐**。任务书 §2 要求 20-60 秒 MP3 三种情绪(轻快/商务/温和),但'情绪标签'是文件名标注,实际听感都是单调正弦波。",
+      "解锁条件": "用户提供 3 条明确可商用、可随桌面应用再分发的真实音乐 MP3(20-60 秒,单文件 ≤4MB);接受 source_type=user_authorized(自购/自制)或 redistributable_stock(明确授权 stock 链接 + 许可证文本)"
+    },
+    {
+      "category": "背景真实场景图",
+      "id": "visual_quality",
+      "status": "未达标,纯色块非场景图",
+      "reason": "现有 3 张 JPG(office_blue / lifestyle_teal / classroom_brown)是 1080x1920 纯色块(蓝/青/棕),标签写'办公室/生活方式/教室'是文件名标注,**不是真实办公室/生活方式/课堂场景图**。任务书 §2 要求 JPG/PNG 三个真实场景,但当前实际是 ffmpeg color filter 生成的纯色 JPG,只能用作色卡。",
+      "解锁条件": "用户提供 3 张真实场景 JPG/PNG(办公室/生活方式/课堂,最长边 ≤1920,单文件 ≤2MB);接受 source_type=user_authorized(自拍/自制插画)或 redistributable_stock(明确授权 stock 链接 + 许可证文本)"
     }
-  ]
+  ],
+  "_delivery_status": {
+    "commit_7b9178c": "R3 基础设施(校验 + manifest schema + provenance + UI 合约),非产品交付",
+    "product_acceptance": "未通过 — 数字人为空 / BGM 非真实音乐 / 背景非真实场景图",
+    "next_step": "R3b 等待用户决策方案 A/B/C/D"
+  }
 }
