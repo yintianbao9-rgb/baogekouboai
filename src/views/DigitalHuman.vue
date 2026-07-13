@@ -9,6 +9,7 @@
       <a-col :span="8">
         <a-card
           v-if="isHeygen"
+          id="heygen-config-section"
           title="1. HeyGen 数字人"
           size="small"
           style="height: 100%"
@@ -165,9 +166,22 @@
                 <span class="avatar-initial">{{ avatar.name.slice(0, 1) }}</span>
                 <strong>{{ avatar.name }}</strong>
                 <small>{{ avatar.tags?.slice(0, 2).join(' / ') || (avatar.demo ? '演示素材' : '内置形象') }}</small>
-                <em v-if="avatar.availability === 'remote'">需配置 Provider</em>
-                <em v-else-if="avatar.demo" class="demo-tag">演示</em>
+                <em v-if="avatar.demo" class="demo-tag">演示</em>
               </button>
+              <!-- R3b 修补: 远端 Provider 数字人单独展示为禁用卡片,提示去 Provider 设置页配置;不可点 -->
+              <div
+                v-for="avatar in remoteAvatars"
+                :key="avatar.id"
+                class="avatar-card avatar-card-remote"
+                :title="`${avatar.name} 需配置 Provider 后才能使用`"
+                :data-remote-id="avatar.id"
+              >
+                <span class="avatar-initial">{{ avatar.name.slice(0, 1) }}</span>
+                <strong>{{ avatar.name }}</strong>
+                <small>{{ avatar.tags?.slice(0, 2).join(' / ') || 'Provider 数字人' }}</small>
+                <em class="remote-tag">需配置 Provider</em>
+                <a class="remote-config-link" @click.stop="scrollToHeygenConfig">去配置 →</a>
+              </div>
               <div v-if="!selectableAvatars.length && !remoteAvatars.length" class="empty-avatar-hint">
                 <p>暂无内置数字人素材。</p>
                 <p style="font-size:12px;color:#888">
@@ -314,7 +328,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { call, queueSubmit, queueStatus } from '../services/backendClient.js'
 
@@ -661,6 +675,13 @@ function applyVoice(v) {
 function selectExampleImage(img) {
   selectedImage.value = img
   selectedAvatarId.value = ''
+}
+function scrollToHeygenConfig() {
+  if (engine.value !== 'heygen') engine.value = 'heygen'
+  nextTick(() => {
+    const el = document.getElementById('heygen-config-section')
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
 }
 function selectBuiltInAvatar(avatar) {
   selectedAvatarId.value = avatar.id
