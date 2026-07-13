@@ -427,6 +427,77 @@ async function checkProvenance(resourcesDir, report) {
   }
 }
 
+// ─── R3b starter 候选筛选(§5)─────────────────────
+async function scanStarterProfile(resourcesDir) {
+  // 读 manifest
+  async function readJson(p) {
+    return JSON.parse(await fs.readFile(p, 'utf-8'))
+  }
+  const avatarsPath = path.join(resourcesDir, 'avatars/manifest.json')
+  const bgmPath = path.join(resourcesDir, 'bgm/manifest.json')
+  const bgPath = path.join(resourcesDir, 'backgrounds/manifest.json')
+  const provPath = path.join(resourcesDir, 'ASSET_PROVENANCE.json')
+
+  const avatars = (await readJson(avatarsPath)).avatars || []
+  const bgms = (await readJson(bgmPath)).bgm || []
+  const bgs = (await readJson(bgPath)).backgrounds || []
+  const prov = await readJson(provPath)
+  const provAssets = prov.assets || []
+
+  // §5 候选筛选
+  const avatarCandidates = avatars.filter(a =>
+    a.media_type === 'video'
+    && a.availability === 'local'
+    && a.source_type === 'user_authorized'
+    && a.demo !== true
+  )
+  const bgmCandidates = bgms.filter(b =>
+    b.source_type === 'user_authorized'
+    && b.demo !== true
+    && b.content_kind === 'music'
+  )
+  const bgCandidates = bgs.filter(g =>
+    g.type === 'image'
+    && g.source_type === 'user_authorized'
+    && g.demo !== true
+    && g.content_kind === 'real_scene'
+  )
+
+  const requiredMoods = ['calm', 'business', 'upbeat']
+  const requiredScenes = ['office', 'lifestyle', 'classroom']
+  const presentMoods = new Set(bgmCandidates.map(b => b.mood).filter(Boolean))
+  const presentScenes = new Set(bgCandidates.map(g => g.scene).filter(Boolean))
+  const missingMoods = requiredMoods.filter(m => !presentMoods.has(m))
+  const missingScenes = requiredScenes.filter(s => !presentScenes.has(s))
+
+  const failures = []
+  if (avatarCandidates.length < 3) {
+    failures.push({ category: 'avatar', reason: `count=${avatarCandidates.length},need>=3`, resource_id: null })
+  }
+  for (const b of bgms) {
+    if (b.demo === true || b.source_type !== 'user_authorized' || b.content_kind !== 'music') {
+      failures.push({ category: 'bgm', reason: `demo=${b.demo} source_type=${b.source_type} content_kind=${b.content_kind}`, resource_id: b.id })
+    }
+  }
+  for (const g of bgs) {
+    if (g.demo === true || g.source_type !== 'user_authorized' || g.content_kind !== 'real_scene') {
+      failures.push({ category: 'background', reason: `demo=${g.demo} source_type=${g.source_type} content_kind=${g.content_kind}`, resource_id: g.id })
+    }
+  }
+
+  return {
+    passed: false,  // 临时,后续 task 再加约束/provenance
+    counts: {
+      avatar_qualified: avatarCandidates.length,
+      bgm_qualified: bgmCandidates.length,
+      background_qualified: bgCandidates.length,
+    },
+    missing_moods: missingMoods,
+    missing_scenes: missingScenes,
+    failures,
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv)
   const resourcesDir = args.resources
@@ -492,4 +563,4 @@ if (isMain) {
 }
 
 // 测试可安全 import 任何 export
-export { parseArgs, ffprobeInfo, scanResources, checkProvenance }
+export { parseArgs, ffprobeInfo, scanResources, checkProvenance, scanStarterProfile }

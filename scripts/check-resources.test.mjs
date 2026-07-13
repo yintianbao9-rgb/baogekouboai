@@ -14,6 +14,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
+import { scanStarterProfile } from '../scripts/check-resources.mjs'
 
 const CHECK = path.resolve('scripts/check-resources.mjs')
 
@@ -307,5 +308,24 @@ describe('check-resources R3a', () => {
     // strict 模式下应 EXIT=1(remote/placeholder 仍存在)
     const outStrict = runCheck(['--strict'], process.cwd())
     expect(outStrict.status).toBe(1)
+  }, 30000)
+})
+
+describe('check-resources R3b starter', () => {
+  let tmp
+  beforeEach(async () => { tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'r3b-test-')) })
+  afterEach(async () => { if (tmp) await fsp.rm(tmp, { recursive: true, force: true }) })
+
+  it('当前 R3a resources starter 必失败(avatar=0/BGM 仅 demo/背景仅 demo)', async () => {
+    // 直接跑项目根 resources(不隔离)
+    const result = await scanStarterProfile(path.resolve('resources'))
+    expect(result.passed).toBe(false)
+    expect(result.counts.avatar_qualified).toBe(0)
+    expect(result.counts.bgm_qualified).toBe(0)
+    expect(result.counts.background_qualified).toBe(0)
+    expect(result.missing_moods).toEqual(expect.arrayContaining(['calm', 'business', 'upbeat']))
+    expect(result.missing_scenes).toEqual(expect.arrayContaining(['office', 'lifestyle', 'classroom']))
+    const cats = result.failures.map(f => f.category)
+    expect(cats).toEqual(expect.arrayContaining(['avatar', 'bgm', 'background']))
   }, 30000)
 })
