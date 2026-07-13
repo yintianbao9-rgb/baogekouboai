@@ -124,7 +124,7 @@ R3b 这一轮只交付**门禁代码** + **测试** + **本报告**,**不交付�
 
 即可进入 R3b 入库分支:
 1. 文件写入 `resources/avatars` / `bgm` / `backgrounds`
-2. manifest 三份补 source_type=user_authorized、demo=false、content_kind/mood/scene
+2. manifest 三份补 source_type=user_authorized;**avatar 补 `demo: true`(演示形象,任务书 §2.1 + 清单 §3 入选条件),BGM/background 补 `demo: false`(非占位,门禁排除 demo=true);** 各类再补 content_kind/avatar 还须 media_type=video, BGM 还须 mood 覆盖 calm/business/upbeat, background 还须 scene 覆盖 office/lifestyle/classroom
 3. provenance 9 条 source_type=user_authorized + sha256 + 脱敏授权编号
 4. 跑 `npm run check:resources:starter` → EXIT 0
 5. 跑 `npm run smoke:cold` 和 `npm run smoke:packaged`
