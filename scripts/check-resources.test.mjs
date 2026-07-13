@@ -364,4 +364,90 @@ describe('check-resources R3b starter', () => {
       expect.objectContaining({ category: 'provenance', resource_id: 'starter_avatar_0' }),
     ]))
   }, 30000)
+
+  it('starter profile 在合法 fixture 全部 mood 重复时报告 missing mood', async () => {
+    const r = await mkStarterFixture(tmp)
+    const bgmPath = path.join(r, 'bgm/manifest.json')
+    const manifest = JSON.parse(fs.readFileSync(bgmPath, 'utf-8'))
+    manifest.bgm = manifest.bgm.map((entry) => ({ ...entry, mood: 'calm' }))
+    fs.writeFileSync(bgmPath, JSON.stringify(manifest))
+    const result = await scanStarterProfile(r)
+    expect(result.passed).toBe(false)
+    expect(result.missing_moods).toEqual(expect.arrayContaining(['business', 'upbeat']))
+    expect(result.failures.map((f) => f.reason).join('\n')).toMatch(/mood|scene|missing/)
+  }, 30000)
+
+  it('starter profile 在合法 fixture 全部 scene 重复时报告 missing scene', async () => {
+    const r = await mkStarterFixture(tmp)
+    const backgroundPath = path.join(r, 'backgrounds/manifest.json')
+    const manifest = JSON.parse(fs.readFileSync(backgroundPath, 'utf-8'))
+    manifest.backgrounds = manifest.backgrounds.map((entry) => ({ ...entry, scene: 'office' }))
+    fs.writeFileSync(backgroundPath, JSON.stringify(manifest))
+    const result = await scanStarterProfile(r)
+    expect(result.passed).toBe(false)
+    expect(result.missing_scenes).toEqual(expect.arrayContaining(['lifestyle', 'classroom']))
+  }, 30000)
+
+  it('starter profile 检测 avatar 视频编码错误（非 h264）', async () => {
+    const r = await mkStarterFixture(tmp)
+    const avatarFile = path.join(r, 'avatars/starter_avatar_0.mp4')
+    fs.unlinkSync(avatarFile)
+    const regen = spawnSync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'color=c=#808080:size=720x1280:duration=5',
+      '-c:v', 'mpeg4', '-r', '30', avatarFile,
+    ], { encoding: 'utf-8' })
+    if (regen.status !== 0) throw new Error('ffmpeg mpeg4 regen failed: ' + regen.stderr.slice(-200))
+    const provenancePath = path.join(r, 'ASSET_PROVENANCE.json')
+    const provenance = JSON.parse(fs.readFileSync(provenancePath, 'utf-8'))
+    provenance.assets.find((a) => a.resource_id === 'starter_avatar_0').sha256 =
+      createHash('sha256').update(fs.readFileSync(avatarFile)).digest('hex')
+    fs.writeFileSync(provenancePath, JSON.stringify(provenance))
+    const result = await scanStarterProfile(r)
+    expect(result.passed).toBe(false)
+    expect(result.failures).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'avatar_media', resource_id: 'starter_avatar_0', reason: expect.stringMatching(/vcodec|h264/) }),
+    ]))
+  }, 30000)
+
+  it('starter profile 检测 avatar 视频尺寸错误（非 720x1280）', async () => {
+    const r = await mkStarterFixture(tmp)
+    const avatarFile = path.join(r, 'avatars/starter_avatar_1.mp4')
+    fs.unlinkSync(avatarFile)
+    const regen = spawnSync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'color=c=#808080:size=1280x720:duration=5',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', '30', avatarFile,
+    ], { encoding: 'utf-8' })
+    if (regen.status !== 0) throw new Error('ffmpeg size regen failed: ' + regen.stderr.slice(-200))
+    const provenancePath = path.join(r, 'ASSET_PROVENANCE.json')
+    const provenance = JSON.parse(fs.readFileSync(provenancePath, 'utf-8'))
+    provenance.assets.find((a) => a.resource_id === 'starter_avatar_1').sha256 =
+      createHash('sha256').update(fs.readFileSync(avatarFile)).digest('hex')
+    fs.writeFileSync(provenancePath, JSON.stringify(provenance))
+    const result = await scanStarterProfile(r)
+    expect(result.passed).toBe(false)
+    expect(result.failures).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'avatar_media', resource_id: 'starter_avatar_1', reason: expect.stringMatching(/720x1280|size/) }),
+    ]))
+  }, 30000)
+
+  it('starter profile 检测 avatar 视频时长错误（3 秒，应为 5-8）', async () => {
+    const r = await mkStarterFixture(tmp)
+    const avatarFile = path.join(r, 'avatars/starter_avatar_2.mp4')
+    fs.unlinkSync(avatarFile)
+    const regen = spawnSync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'color=c=#808080:size=720x1280:duration=3',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', '30', avatarFile,
+    ], { encoding: 'utf-8' })
+    if (regen.status !== 0) throw new Error('ffmpeg duration regen failed: ' + regen.stderr.slice(-200))
+    const provenancePath = path.join(r, 'ASSET_PROVENANCE.json')
+    const provenance = JSON.parse(fs.readFileSync(provenancePath, 'utf-8'))
+    provenance.assets.find((a) => a.resource_id === 'starter_avatar_2').sha256 =
+      createHash('sha256').update(fs.readFileSync(avatarFile)).digest('hex')
+    fs.writeFileSync(provenancePath, JSON.stringify(provenance))
+    const result = await scanStarterProfile(r)
+    expect(result.passed).toBe(false)
+    expect(result.failures).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'avatar_media', resource_id: 'starter_avatar_2', reason: expect.stringMatching(/duration|5-8/) }),
+    ]))
+  }, 30000)
 })
