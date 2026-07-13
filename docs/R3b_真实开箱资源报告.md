@@ -111,7 +111,7 @@ R3b 这一轮只交付**门禁代码** + **测试** + **本报告**,**不交付�
 | 1. `npm run check:resources:starter` EXIT 0 | ❌ EXIT 1(15 条失败:6 个非 starter + 3 类计数为 0 + 6 类 mood/scene 缺失) | ✓ EXIT 0 |
 | 2. 9 个资源均有完整 provenance + 授权摘要 | ❌ 6 条 original 占位;3 avatar 缺;脱敏授权编号 N/A | ✓ 9 条 user_authorized + 真实授权摘要 |
 | 3. 人工验收 3 段数字人 + 3 条 BGM + 3 张背景 | ❌ 占位,无人工验收 | ✓ |
-| 4. `npm test` / cold smoke / packaged smoke 全过 | ⚠ `npm test` 18/18 过(9 R3a + 9 R3b);cold/packaged smoke **本轮不跑**(任务书 §3 末段:无真实素材时不跑) | ✓ 全过 |
+| 4. `npm test` / cold smoke / packaged smoke 全过 | ⚠ 资源门禁文件 `scripts/check-resources.test.mjs` **18 项**(9 R3a + 9 R3b)全过;全量前端 `npm test` **138/138**;cold/packaged smoke **本轮不跑**(任务书 §3 末段:无真实素材时不跑) | ✓ 全过 |
 | 5. `git status --short` 不含授权原件/私密/API Key | ✅ 见 §6 | ✅ |
 
 ## 5. 解锁下一步

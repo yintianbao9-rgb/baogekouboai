@@ -504,7 +504,7 @@ async function scanStarterProfile(resourcesDir, ffprobe = 'ffprobe') {
   }
 
   const avatarCandidates = avatars.filter((item) =>
-    item.media_type === 'video' && item.availability === 'local' && item.source_type === 'user_authorized' && item.demo !== true,
+    item.media_type === 'video' && item.availability === 'local' && item.source_type === 'user_authorized' && item.demo === true,
   )
   const bgmCandidates = bgms.filter((item) =>
     item.source_type === 'user_authorized' && item.demo !== true && item.content_kind === 'music',

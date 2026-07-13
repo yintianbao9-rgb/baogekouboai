@@ -164,7 +164,7 @@ async function mkStarterFixture(tmp) {
       id: a.id, name: `演示形象 ${i+1}`,
       preview_file: a.file, media_type: 'video',
       availability: 'local', source_type: 'user_authorized',
-      content_kind: 'real_avatar', demo: false,
+      content_kind: 'real_avatar', demo: true,
     })),
   }))
   await fsp.writeFile(path.join(r, 'bgm/manifest.json'), JSON.stringify({
