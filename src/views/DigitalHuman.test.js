@@ -6,30 +6,47 @@
  *  2. 远端卡片不可点: 点击不应触发 customVideo 写入
  *  3. 本地数字人卡片可点: 点击后 customVideo 写入 file_path(视频)
  *  4. 本地数字人卡片点击不写入 selectedImage
- *  5. 远端卡片"去配置 →"链接点击: engine 切到 heygen
+ *  5. 远端卡片"去配置 →"链接点击: engine 切到 heygen + scrollIntoView 调用
  *  6. 模板不再包含原死代码分支(avatars.availability === 'remote' 在 local 循环里)
  */
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
+// ─── 拦截 backendClient: 禁止组件测试出网到 127.0.0.1:15888 ───
+// hiosted 到模块顶部之前,确保 DigitalHuman.vue import 时即被替换
+vi.mock('../services/backendClient.js', () => ({
+  call: vi.fn(async (moduleName, methodName, params = {}) => {
+    // 返回最小必要结构(空值/空列表),确保 onMounted 后续逻辑(r?.items / r?.voices / r.success)不报错
+    if (moduleName === 'heygenProviderModule') {
+      if (methodName === 'get_status') return { configured: false, apiKeyMasked: '', saved_profiles: [] }
+      if (methodName === 'list_avatar_profiles') return { items: [] }
+      if (methodName === 'list_avatars') return { items: [] }
+      if (methodName === 'list_voices') return { items: [] }
+      if (methodName === 'save_account' || methodName === 'save_avatar_profile') return { success: true, profile_id: 'mock' }
+      if (methodName === 'delete_account' || methodName === 'delete_avatar_profile') return { success: true }
+      if (methodName === 'test_connection') return { success: true, message: 'mock' }
+      return { success: true }
+    }
+    if (moduleName === 'voiceCloneModule') {
+      if (methodName === 'listVoices') return { voices: [] }
+      if (methodName === 'soundClone') return { success: true, audio_path: '/tmp/mock.mp3' }
+      return { success: true }
+    }
+    return { ok: true }
+  }),
+  queueSubmit: vi.fn(async () => ({ success: true, task_id: 'mock-task' })),
+  queueStatus: vi.fn(async () => ({ success: true, status: 'completed', result: {} })),
+  BackendError: class BackendError extends Error {},
+}))
+
 // ─── ant-design-vue 全局 stub(避免 jsdom 下组件依赖/事件总线报错)───
 const antStub = {
   template: '<div class="ant-stub"><slot /></div>',
 }
 
-// ─── 构造一个最小化的 window.api mock ───
+// ─── 构造一个最小化的 window.api mock(只覆盖 resources.list / path.* / file.*)───
 function makeApiMock({ avatars = [] } = {}) {
-  const callMock = vi.fn(async (mod, method, ...args) => {
-    if (mod === 'heygenProviderModule') {
-      if (method === 'get_status') return { configured: false, apiKeyMasked: '' }
-      if (method === 'list_avatar_profiles') return { items: [] }
-      if (method === 'list_avatars') return { items: [] }
-      if (method === 'list_voices') return { items: [] }
-      return { ok: true }
-    }
-    return { ok: true }
-  })
   return {
     resources: { list: vi.fn(async () => ({ items: avatars })) },
     path: {
@@ -40,7 +57,6 @@ function makeApiMock({ avatars = [] } = {}) {
       readDir: vi.fn(async () => []),
       selectFile: vi.fn(async () => ''),
     },
-    invoke: callMock,
   }
 }
 
@@ -56,6 +72,8 @@ async function mountDigitalHuman(avatars) {
   window.api = api
   const DigitalHuman = await loadComponent()
   const wrapper = mount(DigitalHuman, {
+    // attachTo 让 wrapper DOM 进入 document tree,document.getElementById 才能查到
+    attachTo: document.body,
     global: {
       stubs: {
         'a-page-header': antStub,
@@ -126,12 +144,23 @@ async function mountDigitalHuman(avatars) {
 }
 
 describe('DigitalHuman 资源选择契约 (R3b)', () => {
+  let scrollIntoViewSpy
   beforeEach(() => {
     // 每个测试前清掉 setup.js 的副作用
     delete window.api
+    // jsdom 默认无 scrollIntoView; 显式 stub 让 scrollToHeygenConfig() 可调用且可断言
+    scrollIntoViewSpy = vi.fn()
+    if (typeof Element !== 'undefined') {
+      Element.prototype.scrollIntoView = scrollIntoViewSpy
+    }
   })
   afterEach(() => {
     delete window.api
+    if (typeof Element !== 'undefined') {
+      delete Element.prototype.scrollIntoView
+    }
+    // 清理 document.body 里的 mount 残骸 (attachTo: document.body)
+    document.body.innerHTML = ''
     vi.restoreAllMocks()
   })
 
@@ -186,8 +215,8 @@ describe('DigitalHuman 资源选择契约 (R3b)', () => {
     expect(wrapper.vm.selectedImage).toBe(originalSelected)
   })
 
-  it('远端卡片"去配置 →"链接点击: engine 切到 heygen', async () => {
-    // engine 默认就是 'heygen',先切到 volcengine_dh 再验证
+  it('远端卡片"去配置 →"链接点击: engine 切到 heygen + 触发 scrollIntoView', async () => {
+    // engine 默认就是 'heygen',先切到 volcengine_dh 再验证切回 + 滚动
     const wrapper = await mountDigitalHuman([
       { id: 'remote_alpha', name: '远端形象 A', availability: 'remote', media_type: 'video' },
     ])
@@ -196,8 +225,21 @@ describe('DigitalHuman 资源选择契约 (R3b)', () => {
     const link = wrapper.find('.remote-config-link')
     expect(link.exists()).toBe(true)
     await link.trigger('click')
+    // scrollToHeygenConfig() 内部用双重 nextTick: 第一次让 v-if=isHeygen 挂载 a-card,
+    // 第二次再 querySelector + scrollIntoView。等足够 microtask。
     await flushPromises()
+    await nextTick()
+    await nextTick()
+    await nextTick()
+    // 引擎切换
     expect(wrapper.vm.engine).toBe('heygen')
+    // 滚动到 HeyGen 配置区块(锚点 id=heygen-config-section)
+    expect(scrollIntoViewSpy).toHaveBeenCalled()
+    // 被滚动的节点是 HeyGen 区块(line 12 已加 id 锚点)
+    const calledOnAnchor = scrollIntoViewSpy.mock.contexts.some(
+      (ctx) => ctx && ctx.id === 'heygen-config-section',
+    )
+    expect(calledOnAnchor).toBe(true)
   })
 
   it('空态提示: 没有 local 也没有 remote 时显示 empty-avatar-hint', async () => {

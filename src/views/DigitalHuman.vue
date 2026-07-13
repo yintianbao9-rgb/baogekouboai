@@ -678,9 +678,13 @@ function selectExampleImage(img) {
 }
 function scrollToHeygenConfig() {
   if (engine.value !== 'heygen') engine.value = 'heygen'
+  // 双重 nextTick: 第一拍让 Vue 把 a-card (v-if=isHeygen) 重新挂载到 DOM;
+  // 第二拍再 querySelector + scrollIntoView,确保 #heygen-config-section 已存在
   nextTick(() => {
-    const el = document.getElementById('heygen-config-section')
-    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    nextTick(() => {
+      const el = document.getElementById('heygen-config-section')
+      if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
   })
 }
 function selectBuiltInAvatar(avatar) {
