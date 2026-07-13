@@ -23,7 +23,7 @@
 
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 
@@ -78,6 +78,7 @@ async function ffprobeInfo(file) {
             vcodec: video?.codec_name ?? null,
             acodec: audio?.codec_name ?? null,
             size: parseInt(parsed.format?.size ?? '0', 10) || 0,
+            pix_fmt: video?.pix_fmt ?? null,
           })
         } catch (e) {
           resolve({ ok: false, error: e.message, stderr: err.slice(-200) })
@@ -481,8 +482,14 @@ async function main() {
   process.exit(0)
 }
 
-main().catch((e) => {
-  console.error('FATAL:', e.message)
-  console.error(e.stack)
-  process.exit(2)
-})
+const isMain = import.meta.url === pathToFileURL(process.argv[1] ?? '').href
+if (isMain) {
+  main().catch((e) => {
+    console.error('FATAL:', e.message)
+    console.error(e.stack)
+    process.exit(2)
+  })
+}
+
+// 测试可安全 import 任何 export
+export { parseArgs, ffprobeInfo, scanResources, checkProvenance }
