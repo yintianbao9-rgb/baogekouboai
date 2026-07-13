@@ -328,4 +328,40 @@ describe('check-resources R3b starter', () => {
     const cats = result.failures.map(f => f.category)
     expect(cats).toEqual(expect.arrayContaining(['avatar', 'bgm', 'background']))
   }, 30000)
+
+  it('合法 3+3+3 fixture 的 starter profile 通过，CLI 输出 JSON', async () => {
+    const r = await mkStarterFixture(tmp)
+    const result = await scanStarterProfile(r)
+    expect(result.passed).toBe(true)
+    expect(result.counts).toEqual({ avatar_qualified: 3, bgm_qualified: 3, background_qualified: 3 })
+    const out = runCheck(['--resources', r, '--profile', 'starter', '--json'], tmp)
+    expect(out.status).toBe(0)
+    expect(JSON.parse(out.stdout).starter_profile.passed).toBe(true)
+  }, 30000)
+
+  it('starter profile 对 provenance 孤儿记录失败', async () => {
+    const r = await mkStarterFixture(tmp)
+    const provenancePath = path.join(r, 'ASSET_PROVENANCE.json')
+    const provenance = JSON.parse(fs.readFileSync(provenancePath, 'utf-8'))
+    provenance.assets.push({ ...provenance.assets[0], resource_id: 'orphan', file: 'avatars/orphan.mp4' })
+    fs.writeFileSync(provenancePath, JSON.stringify(provenance))
+    const result = await scanStarterProfile(r)
+    expect(result.passed).toBe(false)
+    expect(result.failures).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'provenance', resource_id: 'orphan' }),
+    ]))
+  }, 30000)
+
+  it('starter profile 对 starter 资产 hash 不一致失败', async () => {
+    const r = await mkStarterFixture(tmp)
+    const provenancePath = path.join(r, 'ASSET_PROVENANCE.json')
+    const provenance = JSON.parse(fs.readFileSync(provenancePath, 'utf-8'))
+    provenance.assets[0].sha256 = '0'.repeat(64)
+    fs.writeFileSync(provenancePath, JSON.stringify(provenance))
+    const result = await scanStarterProfile(r)
+    expect(result.passed).toBe(false)
+    expect(result.failures).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'provenance', resource_id: 'starter_avatar_0' }),
+    ]))
+  }, 30000)
 })

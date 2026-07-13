@@ -17,7 +17,8 @@
     "build:desktop": "vite build && electron-builder --mac --arm64",
     "smoke:packaged": "node scripts/smoke-packaged.mjs",
     "smoke:cold": "rm -rf dist-electron/mac-arm64 && npm run build:desktop && npm rebuild better-sqlite3 && npm run smoke:packaged -- --skip-build",
-    "check:resources": "node scripts/check-resources.mjs"
+    "check:resources": "node scripts/check-resources.mjs",
+    "check:resources:starter": "node scripts/check-resources.mjs --profile starter"
   },
   "dependencies": {
     "axios": "^1.6.2",

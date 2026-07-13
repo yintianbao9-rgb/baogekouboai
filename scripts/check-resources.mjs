@@ -33,17 +33,29 @@ const PROJECT_ROOT = path.resolve(__dirname, '..')
 
 // ─── 入参解析 ────────────────────────────────────
 function parseArgs(argv) {
-  const args = { json: false, strict: false, resources: null, ffprobe: 'ffprobe' }
+  const args = { json: false, strict: false, profile: null, resources: null, ffprobe: 'ffprobe', error: null }
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--json') args.json = true
     else if (a === '--strict') args.strict = true
-    else if (a === '--resources') { args.resources = argv[++i] }
-    else if (a === '--ffprobe') { args.ffprobe = argv[++i] }
+    else if (a === '--profile') {
+      const profile = argv[++i]
+      if (profile !== 'starter') args.error = `不支持的 profile: ${profile ?? '(missing)'}`
+      else args.profile = profile
+    }
+    else if (a === '--resources') {
+      args.resources = argv[++i]
+      if (!args.resources) args.error = '--resources 缺少目录参数'
+    }
+    else if (a === '--ffprobe') {
+      args.ffprobe = argv[++i]
+      if (!args.ffprobe) args.error = '--ffprobe 缺少可执行文件参数'
+    }
     else if (a === '--help' || a === '-h') {
-      console.log('Usage: node scripts/check-resources.mjs [--json] [--strict] [--resources <dir>] [--ffprobe <path>]')
+      console.log('Usage: node scripts/check-resources.mjs [--json] [--strict] [--profile starter] [--resources <dir>] [--ffprobe <path>]')
       process.exit(0)
     }
+    else args.error = `未知参数: ${a}`
   }
   return args
 }
@@ -53,10 +65,9 @@ async function pathExists(p) {
   try { await fs.access(p); return true } catch { return false }
 }
 
-async function ffprobeInfo(file) {
-  const args = ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', file]
+async function ffprobeInfo(file, executable = 'ffprobe') {
   return new Promise((resolve) => {
-    const proc = spawn(args.ffprobe ?? 'ffprobe', ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 15000 })
+    const proc = spawn(executable, ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', file], { timeout: 15000 })
     let out = ''
     let err = ''
     proc.stdout.on('data', (d) => out += d)
@@ -311,7 +322,7 @@ async function scanResources(resourcesDir, args) {
 
       // 文件存在,做 ffprobe 检查(只对 local_asset)
       if (schema.kind === 'local_asset' && schema.ffprobeCheck) {
-        const probe = await ffprobeInfo(filePath)
+        const probe = await ffprobeInfo(filePath, args.ffprobe)
         if (!probe.ok) {
           entry.status = 'corrupt'
           entry.file_path = filePath
@@ -427,79 +438,177 @@ async function checkProvenance(resourcesDir, report) {
   }
 }
 
-// ─── R3b starter 候选筛选(§5)─────────────────────
-async function scanStarterProfile(resourcesDir) {
-  // 读 manifest
-  async function readJson(p) {
-    return JSON.parse(await fs.readFile(p, 'utf-8'))
-  }
-  const avatarsPath = path.join(resourcesDir, 'avatars/manifest.json')
-  const bgmPath = path.join(resourcesDir, 'bgm/manifest.json')
-  const bgPath = path.join(resourcesDir, 'backgrounds/manifest.json')
-  const provPath = path.join(resourcesDir, 'ASSET_PROVENANCE.json')
-
-  const avatars = (await readJson(avatarsPath)).avatars || []
-  const bgms = (await readJson(bgmPath)).bgm || []
-  const bgs = (await readJson(bgPath)).backgrounds || []
-  const prov = await readJson(provPath)
-  const provAssets = prov.assets || []
-
-  // §5 候选筛选
-  const avatarCandidates = avatars.filter(a =>
-    a.media_type === 'video'
-    && a.availability === 'local'
-    && a.source_type === 'user_authorized'
-    && a.demo !== true
-  )
-  const bgmCandidates = bgms.filter(b =>
-    b.source_type === 'user_authorized'
-    && b.demo !== true
-    && b.content_kind === 'music'
-  )
-  const bgCandidates = bgs.filter(g =>
-    g.type === 'image'
-    && g.source_type === 'user_authorized'
-    && g.demo !== true
-    && g.content_kind === 'real_scene'
-  )
-
+// ─── R3b starter 资源门禁 ──────────────────────────
+async function scanStarterProfile(resourcesDir, ffprobe = 'ffprobe') {
+  const failures = []
   const requiredMoods = ['calm', 'business', 'upbeat']
   const requiredScenes = ['office', 'lifestyle', 'classroom']
-  const presentMoods = new Set(bgmCandidates.map(b => b.mood).filter(Boolean))
-  const presentScenes = new Set(bgCandidates.map(g => g.scene).filter(Boolean))
-  const missingMoods = requiredMoods.filter(m => !presentMoods.has(m))
-  const missingScenes = requiredScenes.filter(s => !presentScenes.has(s))
+  const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf-8'))
+  const assetPath = (directory, file) => path.isAbsolute(file) ? file : path.join(resourcesDir, directory, file)
 
-  const failures = []
-  if (avatarCandidates.length < 3) {
-    failures.push({ category: 'avatar', reason: `count=${avatarCandidates.length},need>=3`, resource_id: null })
-  }
-  for (const b of bgms) {
-    if (b.demo === true || b.source_type !== 'user_authorized' || b.content_kind !== 'music') {
-      failures.push({ category: 'bgm', reason: `demo=${b.demo} source_type=${b.source_type} content_kind=${b.content_kind}`, resource_id: b.id })
+  let avatars = []
+  let bgms = []
+  let backgrounds = []
+  let provenanceAssets = []
+  try {
+    avatars = (await readJson(path.join(resourcesDir, 'avatars/manifest.json'))).avatars || []
+    bgms = (await readJson(path.join(resourcesDir, 'bgm/manifest.json'))).bgm || []
+    backgrounds = (await readJson(path.join(resourcesDir, 'backgrounds/manifest.json'))).backgrounds || []
+    provenanceAssets = (await readJson(path.join(resourcesDir, 'ASSET_PROVENANCE.json'))).assets || []
+  } catch (error) {
+    return {
+      passed: false,
+      failures: [{ category: 'starter_profile', reason: `无法读取资源清单: ${error.message}`, resource_id: null }],
+      counts: { avatar_qualified: 0, bgm_qualified: 0, background_qualified: 0 },
+      missing_moods: requiredMoods,
+      missing_scenes: requiredScenes,
     }
   }
-  for (const g of bgs) {
-    if (g.demo === true || g.source_type !== 'user_authorized' || g.content_kind !== 'real_scene') {
-      failures.push({ category: 'background', reason: `demo=${g.demo} source_type=${g.source_type} content_kind=${g.content_kind}`, resource_id: g.id })
+
+  const provenanceById = new Map()
+  const provenanceByFile = new Map()
+  for (const asset of provenanceAssets) {
+    const byId = provenanceById.get(asset.resource_id) || []
+    byId.push(asset)
+    provenanceById.set(asset.resource_id, byId)
+    const byFile = provenanceByFile.get(asset.file) || []
+    byFile.push(asset)
+    provenanceByFile.set(asset.file, byFile)
+  }
+
+  const checkProvenance = (item, directory, fileField) => {
+    const file = item[fileField]
+    const relativeFile = `${directory}/${file}`
+    const byId = provenanceById.get(item.id) || []
+    const exact = byId.filter((asset) => asset.file === relativeFile)
+    if (exact.length !== 1) {
+      failures.push({ category: 'provenance', reason: `need exactly one provenance record for ${relativeFile},found=${exact.length}`, resource_id: item.id })
+      return false
+    }
+    const asset = exact[0]
+    if (asset.source_type !== item.source_type) {
+      failures.push({ category: 'provenance', reason: `source_type mismatch manifest=${item.source_type} provenance=${asset.source_type}`, resource_id: item.id })
+      return false
+    }
+    return { asset, relativeFile }
+  }
+
+  const validateHash = async (item, directory, fileField, provenance) => {
+    const content = await fs.readFile(assetPath(directory, item[fileField]))
+    const actual = createHash('sha256').update(content).digest('hex')
+    if (actual !== provenance.asset.sha256) {
+      failures.push({ category: 'provenance', reason: `sha256 mismatch file=${provenance.relativeFile}`, resource_id: item.id })
+      return false
+    }
+    return true
+  }
+
+  const avatarCandidates = avatars.filter((item) =>
+    item.media_type === 'video' && item.availability === 'local' && item.source_type === 'user_authorized' && item.demo !== true,
+  )
+  const bgmCandidates = bgms.filter((item) =>
+    item.source_type === 'user_authorized' && item.demo !== true && item.content_kind === 'music',
+  )
+  const backgroundCandidates = backgrounds.filter((item) =>
+    item.type === 'image' && item.source_type === 'user_authorized' && item.demo !== true && item.content_kind === 'real_scene',
+  )
+
+  for (const item of bgms) {
+    if (!bgmCandidates.includes(item)) {
+      failures.push({ category: 'bgm', reason: `not starter candidate: demo=${item.demo} source_type=${item.source_type} content_kind=${item.content_kind}`, resource_id: item.id })
+    }
+  }
+  for (const item of backgrounds.filter((item) => item.type === 'image')) {
+    if (!backgroundCandidates.includes(item)) {
+      failures.push({ category: 'background', reason: `not starter candidate: demo=${item.demo} source_type=${item.source_type} content_kind=${item.content_kind}`, resource_id: item.id })
+    }
+  }
+
+  const qualified = { avatar: [], bgm: [], background: [] }
+  const mediaRules = [
+    { category: 'avatar', items: avatarCandidates, directory: 'avatars', fileField: 'preview_file', check: (info) => [
+      info.vcodec === 'h264' || `vcodec=${info.vcodec},need h264`,
+      info.pix_fmt === 'yuv420p' || `pix_fmt=${info.pix_fmt},need yuv420p`,
+      (info.width === 720 && info.height === 1280) || `size=${info.width}x${info.height},need 720x1280`,
+      (info.duration >= 5 && info.duration <= 8) || `duration=${info.duration},need 5-8s`,
+      info.size <= 12 * 1024 * 1024 || `size=${info.size},need<=12582912`,
+    ] },
+    { category: 'bgm', items: bgmCandidates, directory: 'bgm', fileField: 'file', check: (info) => [
+      info.acodec === 'mp3' || `acodec=${info.acodec},need mp3`,
+      (info.duration >= 20 && info.duration <= 60) || `duration=${info.duration},need 20-60s`,
+      info.size <= 4 * 1024 * 1024 || `size=${info.size},need<=4194304`,
+    ] },
+    { category: 'background', items: backgroundCandidates, directory: 'backgrounds', fileField: 'file', check: (info) => [
+      ['mjpeg', 'png'].includes(info.vcodec) || `vcodec=${info.vcodec},need jpeg/png`,
+      Math.max(info.width || 0, info.height || 0) <= 1920 || `longest_edge=${Math.max(info.width || 0, info.height || 0)},need<=1920`,
+      info.size <= 2 * 1024 * 1024 || `size=${info.size},need<=2097152`,
+    ] },
+  ]
+
+  for (const rule of mediaRules) {
+    for (const item of rule.items) {
+      const file = item[rule.fileField]
+      if (!file || !(await pathExists(assetPath(rule.directory, file)))) {
+        failures.push({ category: `${rule.category}_media`, reason: `missing file field=${rule.fileField}`, resource_id: item.id })
+        continue
+      }
+      const info = await ffprobeInfo(assetPath(rule.directory, file), ffprobe)
+      if (!info.ok) {
+        failures.push({ category: `${rule.category}_media`, reason: `ffprobe failed: ${info.error || info.stderr || 'unknown'}`, resource_id: item.id })
+        continue
+      }
+      const reasons = rule.check(info).filter((result) => result !== true)
+      if (reasons.length) {
+        failures.push({ category: `${rule.category}_media`, reason: reasons.join('; '), resource_id: item.id })
+        continue
+      }
+      const provenance = checkProvenance(item, rule.directory, rule.fileField)
+      if (!provenance || !(await validateHash(item, rule.directory, rule.fileField, provenance))) continue
+      qualified[rule.category].push(item)
+    }
+  }
+
+  if (qualified.avatar.length < 3) failures.push({ category: 'avatar', reason: `qualified_count=${qualified.avatar.length},need>=3`, resource_id: null })
+  if (qualified.bgm.length < 3) failures.push({ category: 'bgm', reason: `qualified_count=${qualified.bgm.length},need>=3`, resource_id: null })
+  if (qualified.background.length < 3) failures.push({ category: 'background', reason: `qualified_count=${qualified.background.length},need>=3`, resource_id: null })
+
+  const presentMoods = new Set(qualified.bgm.map((item) => item.mood).filter(Boolean))
+  const presentScenes = new Set(qualified.background.map((item) => item.scene).filter(Boolean))
+  const missingMoods = requiredMoods.filter((mood) => !presentMoods.has(mood))
+  const missingScenes = requiredScenes.filter((scene) => !presentScenes.has(scene))
+  for (const mood of missingMoods) failures.push({ category: 'bgm', reason: `missing mood=${mood}`, resource_id: null })
+  for (const scene of missingScenes) failures.push({ category: 'background', reason: `missing scene=${scene}`, resource_id: null })
+
+  const manifestRefs = new Set([
+    ...avatars.filter((item) => item.preview_file).map((item) => `${item.id}|avatars/${item.preview_file}`),
+    ...bgms.filter((item) => item.file).map((item) => `${item.id}|bgm/${item.file}`),
+    ...backgrounds.filter((item) => item.type !== 'color' && item.file).map((item) => `${item.id}|backgrounds/${item.file}`),
+  ])
+  for (const asset of provenanceAssets) {
+    if (!manifestRefs.has(`${asset.resource_id}|${asset.file}`)) {
+      failures.push({ category: 'provenance', reason: `orphan provenance record file=${asset.file}`, resource_id: asset.resource_id })
     }
   }
 
   return {
-    passed: false,  // 临时,后续 task 再加约束/provenance
+    passed: failures.length === 0,
+    failures,
     counts: {
-      avatar_qualified: avatarCandidates.length,
-      bgm_qualified: bgmCandidates.length,
-      background_qualified: bgCandidates.length,
+      avatar_qualified: qualified.avatar.length,
+      bgm_qualified: qualified.bgm.length,
+      background_qualified: qualified.background.length,
     },
     missing_moods: missingMoods,
     missing_scenes: missingScenes,
-    failures,
   }
 }
 
 async function main() {
   const args = parseArgs(process.argv)
+  if (args.error) {
+    console.error(`参数错误: ${args.error}`)
+    process.exit(2)
+  }
   const resourcesDir = args.resources
     ? path.resolve(args.resources)
     : path.join(PROJECT_ROOT, 'resources')
@@ -511,6 +620,7 @@ async function main() {
 
   const report = await scanResources(resourcesDir, args)
   await checkProvenance(resourcesDir, report)
+  if (args.profile === 'starter') report.starter_profile = await scanStarterProfile(resourcesDir, args.ffprobe)
 
   if (args.json) {
     console.log(JSON.stringify(report, null, 2))
@@ -536,6 +646,12 @@ async function main() {
         }
       }
     }
+    if (report.starter_profile) {
+      const starter = report.starter_profile
+      console.log(`\n── starter profile: ${starter.passed ? 'PASS' : 'FAIL'}`)
+      console.log(`   avatar=${starter.counts.avatar_qualified} bgm=${starter.counts.bgm_qualified} background=${starter.counts.background_qualified}`)
+      for (const failure of starter.failures) console.log(`   - [${failure.category}] ${failure.resource_id ?? '-'}: ${failure.reason}`)
+    }
   }
 
   // 退出码:
@@ -546,6 +662,7 @@ async function main() {
   if (report.provenance) {
     if (report.provenance.schema_invalid || (report.provenance.hash_mismatch?.length ?? 0) > 0) process.exit(1)
   }
+  if (report.starter_profile && !report.starter_profile.passed) process.exit(1)
   if (args.strict && (report.placeholder_count + report.remote_preset_count) > 0) {
     console.error(`--strict 模式下存在 placeholder/remote_preset,视为不通过`)
     process.exit(1)
