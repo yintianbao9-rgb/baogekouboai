@@ -13,6 +13,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
+import { createHash } from 'node:crypto'
 
 const CHECK = path.resolve('scripts/check-resources.mjs')
 
@@ -82,7 +83,6 @@ async function mkFixture(tmp) {
   await fsp.writeFile(path.join(r, 'voices', 'manifest.json'), JSON.stringify({ voices }))
 
   // provenance: 3 条
-  const { createHash } = await import('node:crypto')
   function sha256(file) {
     return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
   }
@@ -103,6 +103,117 @@ async function mkFixture(tmp) {
     ],
   }
   await fsp.writeFile(path.join(r, 'ASSET_PROVENANCE.json'), JSON.stringify(prov, null, 2))
+  return r
+}
+
+// 工具:创建合法 starter resources fixture(3+3+3 + provenance)
+// 仅在 tmp 下生成,不污染项目 resources/
+async function mkStarterFixture(tmp) {
+  const r = path.join(tmp, 'resources')
+  await fsp.mkdir(path.join(r, 'avatars'), { recursive: true })
+  await fsp.mkdir(path.join(r, 'bgm'), { recursive: true })
+  await fsp.mkdir(path.join(r, 'backgrounds'), { recursive: true })
+  await fsp.mkdir(path.join(r, 'voices'), { recursive: true })
+
+  // 3 个合法 avatar:720x1280 5s H.264 yuv420p MP4
+  const avatars = []
+  for (let i = 0; i < 3; i++) {
+    const id = `starter_avatar_${i}`
+    const file = `${id}.mp4`
+    const fp = path.join(r, 'avatars', file)
+    spawnSync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', `color=c=#${(0x808080 + i*0x111111).toString(16)}:size=720x1280:duration=5`,
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', '30', fp,
+    ], { encoding: 'utf-8' })
+    avatars.push({ id, file, fp })
+  }
+
+  // 3 个合法 BGM:30s MP3 sine wave
+  const bgms = []
+  const moods = ['calm', 'business', 'upbeat']
+  const freqs = [220, 440, 660]
+  for (let i = 0; i < 3; i++) {
+    const id = `starter_bgm_${moods[i]}`
+    const file = `${id}.mp3`
+    const fp = path.join(r, 'bgm', file)
+    spawnSync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', `sine=frequency=${freqs[i]}:duration=30`,
+      '-c:a', 'libmp3lame', '-b:a', '96k', fp,
+    ], { encoding: 'utf-8' })
+    bgms.push({ id, file, fp, mood: moods[i] })
+  }
+
+  // 3 个合法 background:1080x1920 JPG
+  const bgs = []
+  const scenes = ['office', 'lifestyle', 'classroom']
+  for (let i = 0; i < 3; i++) {
+    const id = `starter_bg_${scenes[i]}`
+    const file = `${id}.jpg`
+    const fp = path.join(r, 'backgrounds', file)
+    spawnSync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', `gradients=size=1080x1920:duration=1:c0=#${(0x224488 + i*0x113300).toString(16)}:c1=#${(0x883322 + i*0x002211).toString(16)}:nb_colors=2`,
+      '-frames:v', '1', fp,
+    ], { encoding: 'utf-8' })
+    bgs.push({ id, file, fp, scene: scenes[i] })
+  }
+
+  // manifest 三份
+  await fsp.writeFile(path.join(r, 'avatars/manifest.json'), JSON.stringify({
+    avatars: avatars.map((a, i) => ({
+      id: a.id, name: `演示形象 ${i+1}`,
+      preview_file: a.file, media_type: 'video',
+      availability: 'local', source_type: 'user_authorized',
+      content_kind: 'real_avatar', demo: false,
+    })),
+  }))
+  await fsp.writeFile(path.join(r, 'bgm/manifest.json'), JSON.stringify({
+    bgm: bgms.map((b) => ({
+      id: b.id, name: `内置 ${b.mood}`,
+      file: b.file, source_type: 'user_authorized',
+      content_kind: 'music', mood: b.mood, demo: false,
+      availability: 'local',
+    })),
+  }))
+  await fsp.writeFile(path.join(r, 'backgrounds/manifest.json'), JSON.stringify({
+    backgrounds: bgs.map((g) => ({
+      id: g.id, name: `内置 ${g.scene}`,
+      type: 'image', file: g.file,
+      source_type: 'user_authorized',
+      content_kind: 'real_scene', scene: g.scene, demo: false,
+      availability: 'local',
+    })),
+  }))
+  // voices: 0 条(starter 不需要 voices)
+  await fsp.writeFile(path.join(r, 'voices/manifest.json'), JSON.stringify({ voices: [] }))
+
+  // provenance:9 条,resource_id/相对路径/SHA256 对齐
+  function sha256(file) {
+    return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+  }
+  const assets = []
+  for (const a of avatars) assets.push({
+    resource_id: a.id, file: `avatars/${a.file}`, sha256: sha256(a.fp),
+    source_type: 'user_authorized', source_url: '授权编号 STUB-' + a.id,
+    license: 'user_authorized,随桌面应用再分发',
+    attribution_required: false, retrieved_at: '2026-07-13',
+    notes: 'test fixture only,不进产品',
+  })
+  for (const b of bgms) assets.push({
+    resource_id: b.id, file: `bgm/${b.file}`, sha256: sha256(b.fp),
+    source_type: 'user_authorized', source_url: '授权编号 STUB-' + b.id,
+    license: 'user_authorized,随桌面应用再分发',
+    attribution_required: false, retrieved_at: '2026-07-13',
+    notes: 'test fixture only',
+  })
+  for (const g of bgs) assets.push({
+    resource_id: g.id, file: `backgrounds/${g.file}`, sha256: sha256(g.fp),
+    source_type: 'user_authorized', source_url: '授权编号 STUB-' + g.id,
+    license: 'user_authorized,随桌面应用再分发',
+    attribution_required: false, retrieved_at: '2026-07-13',
+    notes: 'test fixture only',
+  })
+  await fsp.writeFile(path.join(r, 'ASSET_PROVENANCE.json'),
+    JSON.stringify({ assets }, null, 2))
   return r
 }
 
