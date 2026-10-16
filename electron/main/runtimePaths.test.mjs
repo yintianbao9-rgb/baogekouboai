@@ -129,6 +129,22 @@ describe('R2-A runtimePaths.computePaths', () => {
     })
   })
 
+  describe('Windows packaged mode', () => {
+    const p = computePaths({
+      isPackaged: true,
+      appRoot: 'C:\\Program Files\\宝哥智能体\\resources',
+      resourcesPath: 'C:\\Program Files\\宝哥智能体\\resources',
+      userData: 'C:\\Users\\tester\\AppData\\Roaming\\qingyu-clone',
+      platform: 'win32',
+    })
+
+    test('uses Windows executable names for bundled runtime and ffmpeg', () => {
+      expect(p.pythonRuntimeExecutable.endsWith('qingyu-python-service.exe')).toBe(true)
+      expect(p.ffmpeg.endsWith('ffmpeg.exe')).toBe(true)
+      expect(p.ffprobe.endsWith('ffprobe.exe')).toBe(true)
+    })
+  })
+
   describe('parameter validation', () => {
     test('throws if isPackaged missing', () => {
       expect(() => computePaths({
@@ -175,12 +191,12 @@ describe('R2-A buildRuntimeEnv', () => {
     expect(r.QINGYU_APP_DATA_DIR).toBe(USER_DATA)
   })
 
-  test('exports all four QINGYU_*_DB paths under userData/db', () => {
+  test('exports all four QINGYU_*_DB paths at the Electron userData root', () => {
     const r = buildRuntimeEnv(p)
-    expect(r.QINGYU_JOB_DB).toBe(path.join(USER_DATA, 'db', 'jobs.db'))
-    expect(r.QINGYU_MAIN_DB).toBe(path.join(USER_DATA, 'db', 'qingyu.db'))
-    expect(r.QINGYU_PROVIDER_DB).toBe(path.join(USER_DATA, 'db', 'provider_accounts.db'))
-    expect(r.QINGYU_PROJECT_DB).toBe(path.join(USER_DATA, 'db', 'projects.db'))
+    expect(r.QINGYU_JOB_DB).toBe(path.join(USER_DATA, 'jobs.db'))
+    expect(r.QINGYU_MAIN_DB).toBe(path.join(USER_DATA, 'qingyu.db'))
+    expect(r.QINGYU_PROVIDER_DB).toBe(path.join(USER_DATA, 'provider_accounts.db'))
+    expect(r.QINGYU_PROJECT_DB).toBe(path.join(USER_DATA, 'projects.db'))
   })
 
   test('exports FFMPEG_PATH/FFPROBE_PATH for business modules', () => {

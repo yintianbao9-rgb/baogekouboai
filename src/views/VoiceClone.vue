@@ -32,6 +32,51 @@
                 开始克隆
               </a-button>
             </a-tab-pane>
+            <a-tab-pane key="api" tab="API">
+              <div class="voice-list">
+                <div v-for="v in apiVoices" :key="v.id"
+                  class="voice-item" :class="{ active: voiceId === v.id }"
+                  @click="voiceId = v.id">
+                  <div>
+                    <div class="voice-name">{{ v.name }}</div>
+                    <div class="voice-meta">{{ v.provider }} · {{ v.remote_voice_id }}</div>
+                  </div>
+                  <a-button size="small" type="link" @click.stop="previewVoice(v)">试听</a-button>
+                </div>
+                <a-empty v-if="apiVoices.length === 0" description="暂无 API 音色" />
+              </div>
+              <a-divider>接入自己的 API</a-divider>
+              <a-radio-group v-model:value="apiProvider" size="small" button-style="solid" style="width:100%;margin-bottom:8px">
+                <a-radio-button value="minimax" style="width:50%;text-align:center">MiniMax</a-radio-button>
+                <a-radio-button value="custom" style="width:50%;text-align:center">自定义</a-radio-button>
+              </a-radio-group>
+              <a-input v-model:value="apiVoice.name" placeholder="音色名称，例如：宝哥音色" size="small" />
+              <template v-if="apiProvider === 'minimax'">
+                <a-input-password v-model:value="apiVoice.api_key" placeholder="MiniMax API Key" size="small" style="margin-top:8px" />
+                <a-input v-model:value="apiVoice.group_id" placeholder="Group ID（没有可不填）" size="small" style="margin-top:8px" />
+                <a-input v-model:value="apiVoice.remote_voice_id" placeholder="MiniMax voice_id，例如 moss_audio_..." size="small" style="margin-top:8px" />
+                <a-select v-model:value="apiVoice.model" size="small" style="width:100%;margin-top:8px">
+                  <a-select-option value="speech-02-turbo">speech-02-turbo（快）</a-select-option>
+                  <a-select-option value="speech-02-hd">speech-02-hd（高清）</a-select-option>
+                </a-select>
+              </template>
+              <template v-else>
+                <a-input v-model:value="apiVoice.endpoint" placeholder="API 地址，例如：https://api.xxx.com/tts" size="small" style="margin-top:8px" />
+                <a-input-password v-model:value="apiVoice.api_key" placeholder="API Key（可选）" size="small" style="margin-top:8px" />
+                <a-input v-model:value="apiVoice.remote_voice_id" placeholder="你的音色 ID / voice_id" size="small" style="margin-top:8px" />
+                <a-input v-model:value="apiVoice.provider" placeholder="平台名，例如：mytts / elevenlabs" size="small" style="margin-top:8px" />
+                <a-textarea
+                  v-model:value="apiVoice.request_template"
+                  :rows="3"
+                  placeholder='高级：自定义 JSON，可用 {{text}} {{voice_id}} {{speed}} {{volume}}'
+                  size="small"
+                  style="margin-top:8px"
+                />
+              </template>
+              <a-button block size="small" type="primary" :loading="savingApiVoice" @click="saveApiVoice" style="margin-top:8px">
+                保存 API 音色
+              </a-button>
+            </a-tab-pane>
           </a-tabs>
           <a-divider>自定义音色 ID</a-divider>
           <a-input v-model:value="voiceId" placeholder="输入 MiniMax voice_id" size="small" />
@@ -126,8 +171,21 @@ const voiceTab = ref('preset')
 const voiceId = ref('moss_audio_c3f3f096-58af-11f1-9fc0-0e79d69db2c1')
 const presetVoices = ref([])
 const clonedVoices = ref([])
+const apiVoices = ref([])
 const cloneName = ref('')
 const cloning = ref(false)
+const savingApiVoice = ref(false)
+const apiProvider = ref('minimax')
+const apiVoice = ref({
+  name: '',
+  endpoint: '',
+  api_key: '',
+  group_id: '',
+  remote_voice_id: '',
+  provider: 'custom',
+  model: 'speech-02-turbo',
+  request_template: ''
+})
 
 const ttsText = ref('')
 const topic = ref('')
@@ -142,21 +200,42 @@ const resultDuration = ref(0)
 const resultSize = ref('')
 const audioPlayer = ref(null)
 const history = ref([])
+const PYTHON_SERVICE = 'http://127.0.0.1:15888/call'
+
+async function pyCall(moduleName, functionName, params = {}) {
+  if (window.api?.python?.call) {
+    return window.api.python.call(moduleName, functionName, params)
+  }
+  const resp = await fetch(PYTHON_SERVICE, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ moduleName, functionName, params })
+  })
+  if (!resp.ok) {
+    const text = await resp.text()
+    throw new Error(text || `Python 服务请求失败: ${resp.status}`)
+  }
+  return resp.json()
+}
 
 onMounted(async () => {
+  await loadVoices()
   try {
-    const resp = await window.api.python.call('voiceCloneModule', 'listVoices', {})
-    if (resp.success) {
-      presetVoices.value = resp.data.filter(v => v.type === 'preset')
-      clonedVoices.value = resp.data.filter(v => v.type === 'cloned')
-    }
-  } catch {}
-  try {
-    const cfg = await window.api.config.getAll()
+    const cfg = await window.api?.config?.getAll?.()
     if (cfg.minimax_voice) voiceId.value = cfg.minimax_voice
   } catch {}
-  try { history.value = await window.api.db.list('voice', { orderBy: 'created_at', limit: 20 }) } catch {}
+  try { history.value = await window.api?.db?.list?.('voice', { orderBy: 'created_at', limit: 20 }) || [] } catch {}
 })
+
+async function loadVoices() {
+  try {
+    const resp = await pyCall('voiceCloneModule', 'listVoices', {})
+    const voices = Array.isArray(resp) ? resp : (resp.data || [])
+    presetVoices.value = voices.filter(v => v.type === 'preset')
+    clonedVoices.value = voices.filter(v => v.type === 'cloned')
+    apiVoices.value = voices.filter(v => v.type === 'api')
+  } catch {}
+}
 
 async function previewVoice(v) {
   try {
@@ -201,6 +280,52 @@ async function doClone() {
     } else { message.error(res.error) }
   } catch (e) { message.error(e.message) }
   cloning.value = false
+}
+
+async function saveApiVoice() {
+  if (!apiVoice.value.name) { message.warn('请输入音色名称'); return }
+  if (!apiVoice.value.remote_voice_id) { message.warn('请输入 voice_id'); return }
+  if (apiProvider.value === 'minimax' && !apiVoice.value.api_key) { message.warn('请输入 MiniMax API Key'); return }
+  if (apiProvider.value === 'custom' && !apiVoice.value.endpoint) { message.warn('请输入 API 地址'); return }
+  savingApiVoice.value = true
+  try {
+    const res = apiProvider.value === 'minimax'
+      ? await pyCall('voiceCloneModule', 'registerMiniMaxApiVoice', {
+          name: apiVoice.value.name,
+          api_key: apiVoice.value.api_key,
+          group_id: apiVoice.value.group_id || '',
+          remote_voice_id: apiVoice.value.remote_voice_id,
+          model: apiVoice.value.model || 'speech-02-turbo'
+        })
+      : await pyCall('voiceCloneModule', 'registerApiVoice', {
+          name: apiVoice.value.name,
+          endpoint: apiVoice.value.endpoint,
+          api_key: apiVoice.value.api_key,
+          remote_voice_id: apiVoice.value.remote_voice_id,
+          provider: apiVoice.value.provider || 'custom',
+          request_template: apiVoice.value.request_template || ''
+        })
+    if (res.success === false) {
+      message.error(res.error || '保存失败')
+    } else if (res.voice_id || res.data?.voice_id) {
+      voiceId.value = res.voice_id || res.data.voice_id
+      message.success('API 音色已保存')
+      apiVoice.value = {
+        name: '',
+        endpoint: '',
+        api_key: '',
+        group_id: '',
+        remote_voice_id: '',
+        provider: 'custom',
+        model: 'speech-02-turbo',
+        request_template: ''
+      }
+      await loadVoices()
+    } else {
+      message.error(res.error || '保存失败')
+    }
+  } catch (e) { message.error(e.message || '保存失败') }
+  savingApiVoice.value = false
 }
 
 async function generateVoice() {
@@ -273,6 +398,7 @@ function playHistory(item) {
 .voice-item { padding: 8px 10px; margin-bottom: 4px; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; transition: all .2s; display: flex; justify-content: space-between; align-items: center; }
 .voice-item:hover, .voice-item.active { border-color: var(--primary); background: rgba(255,107,107,0.08); }
 .voice-name { font-weight: 600; font-size: 13px; }
+.voice-meta { margin-top: 2px; color: var(--text-secondary); font-size: 11px; word-break: break-all; }
 .tts-params { margin-top: 12px; }
 .param-label { font-size: 11px; color: var(--text-secondary); display: block; margin-bottom: 2px; }
 .empty-result { text-align: center; padding: 40px 0; color: var(--text-secondary); }

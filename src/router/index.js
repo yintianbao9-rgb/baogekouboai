@@ -1,4 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+import { getAuthenticatedUser } from '../services/authSession'
+import { LOCAL_ONLY_MODE } from '../config/runtimeMode'
 
 const routes = [
   {
@@ -22,6 +24,12 @@ const routes = [
     path: '/voice-clone',
     name: 'VoiceClone',
     component: () => import('../views/VoiceClone.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/open-providers',
+    name: 'OpenProviders',
+    component: () => import('../views/OpenProviders.vue'),
     meta: { requiresAuth: true },
   },
   {
@@ -67,25 +75,29 @@ const router = createRouter({
   routes,
 })
 
-// 路由守卫：检查登录状态
-router.beforeEach(async (to, from) => {
-  if (import.meta.env.DEV && !window.api) return true
+async function clearInvalidSession() {
+  try { await window.api.user.logout() } catch {}
+}
 
+router.beforeEach(async (to) => {
+  // Local desktop usage must not depend on an account service or activation.
+  if (LOCAL_ONLY_MODE) return true
+  if (import.meta.env.DEV && !window.api) return true
   if (to.meta.requiresAuth) {
     try {
       const profile = await window.api.user.getProfile()
-      if (!profile.success) {
+      if (!getAuthenticatedUser(profile)) {
+        await clearInvalidSession()
         return { name: 'Login' }
       }
-      // 刷新积分余额
       try {
         const r = await window.api.points.getBalance()
         if (r.success) {
-          // 通过 provide/inject 或 store 共享，这里用 config 临时存储
           await window.api.config.set('cache_points_balance', String(r.balance))
         }
       } catch {}
     } catch {
+      await clearInvalidSession()
       return { name: 'Login' }
     }
   }

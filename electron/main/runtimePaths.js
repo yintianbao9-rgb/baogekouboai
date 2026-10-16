@@ -30,6 +30,7 @@ const path = require('path')
  * @param {string} env.resourcesPath   - dev = appRoot;packaged = process.resourcesPath
  * @param {string} env.userData        - app.getPath('userData')(本机数据库/缓存/输出)
  * @param {number} [env.pythonPort]    - 默认 15888
+ * @param {string} [env.platform]      - 目标平台，默认当前 Node 平台
  * @returns {object} 路径对象,所有键都是绝对路径,字符串或 null
  */
 function computePaths(env) {
@@ -39,6 +40,7 @@ function computePaths(env) {
     resourcesPath,
     userData,
     pythonPort,
+    platform = process.platform,
   } = env
 
   if (typeof isPackaged !== 'boolean') {
@@ -55,6 +57,10 @@ function computePaths(env) {
   }
 
   const port = Number.isFinite(pythonPort) ? pythonPort : 15888
+  const executableExt = platform === 'win32' ? '.exe' : ''
+  const devPythonParts = platform === 'win32'
+    ? ['python-service', 'venv', 'Scripts', 'python.exe']
+    : ['python-service', 'venv', 'bin', 'python3']
 
   // 资源根:packaged 用 resourcesPath,dev 用 appRoot/resources
   const resourcesDir = isPackaged
@@ -66,7 +72,7 @@ function computePaths(env) {
     ? path.join(resourcesPath, 'python-runtime')
     : null
   const pythonRuntimeExecutable = pythonRuntimeDir
-    ? path.join(pythonRuntimeDir, 'qingyu-python-service', 'qingyu-python-service')
+    ? path.join(pythonRuntimeDir, 'qingyu-python-service', `qingyu-python-service${executableExt}`)
     : null
 
   // 业务模块目录:PyInstaller runtime 通过 PYTHON_MODULES_DIR 环境变量加载它
@@ -82,14 +88,14 @@ function computePaths(env) {
   // 开发模式的 Python 解释器(用户在 venv 里装的);packaged 完全不用
   const devPythonExecutable = isPackaged
     ? null
-    : path.join(appRoot, 'python-service', 'venv', 'bin', 'python3')
+    : path.join(appRoot, ...devPythonParts)
 
   // FFmpeg/FFprobe:packaged 从 resourcesPath 读,dev 用 PATH 解析
   const ffmpeg = isPackaged
-    ? path.join(resourcesPath, 'ffmpeg', 'bin', 'ffmpeg')
+    ? path.join(resourcesPath, 'ffmpeg', 'bin', `ffmpeg${executableExt}`)
     : null
   const ffprobe = isPackaged
-    ? path.join(resourcesPath, 'ffmpeg', 'bin', 'ffprobe')
+    ? path.join(resourcesPath, 'ffmpeg', 'bin', `ffprobe${executableExt}`)
     : null
 
   // userData 子目录:放数据库、日志、缓存、用户上传、输出
@@ -129,7 +135,9 @@ function computePaths(env) {
  *   LOG_DIR                runtime 日志
  *   FFMPEG_PATH / FFPROBE_PATH  业务模块优先走这两个
  *
- * 数据库相关的(QINGYU_*_DB)由 server.py 内部默认行为决定,这里只设置目录。
+ * 数据库必须与 Electron 主进程使用同一个 userData 根目录。历史版本曾把 Python
+ * 模块指向 userData/db,而主进程仍使用 userData/*.db,造成登录、供应商配置和
+ * 任务分别写入两套数据库。
  */
 function buildRuntimeEnv(paths, baseEnv = process.env) {
   return {
@@ -137,10 +145,10 @@ function buildRuntimeEnv(paths, baseEnv = process.env) {
     PYTHON_MODULES_DIR: paths.pythonModulesDir,
     QINGYU_APP_DATA_DIR: paths.userDataDirs.root,
     LOG_DIR: paths.userDataDirs.logs,
-    QINGYU_JOB_DB: path.join(paths.userDataDirs.db, 'jobs.db'),
-    QINGYU_MAIN_DB: path.join(paths.userDataDirs.db, 'qingyu.db'),
-    QINGYU_PROVIDER_DB: path.join(paths.userDataDirs.db, 'provider_accounts.db'),
-    QINGYU_PROJECT_DB: path.join(paths.userDataDirs.db, 'projects.db'),
+    QINGYU_JOB_DB: path.join(paths.userDataDirs.root, 'jobs.db'),
+    QINGYU_MAIN_DB: path.join(paths.userDataDirs.root, 'qingyu.db'),
+    QINGYU_PROVIDER_DB: path.join(paths.userDataDirs.root, 'provider_accounts.db'),
+    QINGYU_PROJECT_DB: path.join(paths.userDataDirs.root, 'projects.db'),
     FFMPEG_PATH: paths.ffmpeg || baseEnv.FFMPEG_PATH || '',
     FFPROBE_PATH: paths.ffprobe || baseEnv.FFPROBE_PATH || '',
   }

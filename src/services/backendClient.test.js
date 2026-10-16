@@ -165,6 +165,20 @@ describe('backendClient.queue*', () => {
     expect(out.status).toBe('succeeded')
     expect(window.api.queue.status).toHaveBeenCalledWith('job_z')
   })
+
+  it('unwraps the Electron queue IPC envelope for submit, status and list', async () => {
+    window.api = {
+      python: { call: vi.fn() },
+      queue: {
+        submit: vi.fn(async () => ({ success: true, data: { success: true, task_id: 'job_wrapped' } })),
+        status: vi.fn(async () => ({ success: true, data: { success: true, status: 'succeeded', result: { output_file: '/tmp/a.mp4' } } })),
+        list: vi.fn(async () => ({ success: true, data: { success: true, jobs: [] } })),
+      },
+    }
+    await expect(queueSubmit('digital_human_heygen', {})).resolves.toMatchObject({ task_id: 'job_wrapped' })
+    await expect(queueStatus('job_wrapped')).resolves.toMatchObject({ status: 'succeeded', result: { output_file: '/tmp/a.mp4' } })
+    await expect(queueList()).resolves.toMatchObject({ jobs: [] })
+  })
 })
 
 describe('BackendError', () => {

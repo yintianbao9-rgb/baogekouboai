@@ -15,6 +15,7 @@
     "python:start": "cd python-service && source venv/bin/activate && python server.py",
     "build:python-runtime": "bash scripts/build-python-runtime.sh",
     "build:desktop": "vite build && electron-builder --mac --arm64",
+    "build:windows": "powershell -ExecutionPolicy Bypass -File scripts/build-python-runtime.ps1 && vite build && electron-builder --win --x64 --publish never",
     "smoke:packaged": "node scripts/smoke-packaged.mjs",
     "smoke:cold": "rm -rf dist-electron/mac-arm64 && npm run build:desktop && npm rebuild better-sqlite3 && npm run smoke:packaged -- --skip-build",
     "check:resources": "node scripts/check-resources.mjs",
@@ -50,6 +51,10 @@
     "mac": {
       "target": "dmg",
       "icon": "resources/assets/logo_icon.icns"
+    },
+    "win": {
+      "target": "nsis",
+      "artifactName": "宝哥智能体-${version}-windows-x64-setup.${ext}"
     },
     "files": [
       "electron/**/*",

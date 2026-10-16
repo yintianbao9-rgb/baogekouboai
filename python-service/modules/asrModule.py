@@ -10,25 +10,37 @@ import sqlite3
 import subprocess
 import base64
 import logging
+import re
 
 logger = logging.getLogger("asrModule")
 
 # ─── 配置读取 ───────────────────────────────────────
 def _db_key(name):
+    conn = None
     try:
-        db = os.path.expanduser("~/Library/Application Support/qingyu-clone/qingyu.db")
-        return sqlite3.connect(db).execute(
+        app_data = os.environ.get(
+            "QINGYU_APP_DATA_DIR",
+            os.path.expanduser("~/Library/Application Support/qingyu-clone"),
+        )
+        db = os.environ.get("QINGYU_MAIN_DB", os.path.join(app_data, "qingyu.db"))
+        conn = sqlite3.connect(db)
+        row = conn.execute(
             "SELECT value FROM config WHERE key=?", (name,)
-        ).fetchone()[0]
+        ).fetchone()
+        return row[0] if row else ""
     except Exception:
         return ""
+    finally:
+        if conn:
+            conn.close()
 
 
-def speechRecognition(audio_file: str, language: str = "zh", use_itn: bool = True):
+def speechRecognition(audio_file: str, language: str = "zh", use_itn: bool = True, context: str = ""):
     """语音识别入口"""
     if not os.path.exists(audio_file):
         raise FileNotFoundError(f"音频文件不存在: {audio_file}")
 
+    errors = []
     for handler in [
         ("faster-whisper", _whisper_recognize),
         ("火山引擎", _volcengine_recognize),
@@ -38,32 +50,44 @@ def speechRecognition(audio_file: str, language: str = "zh", use_itn: bool = Tru
         name, fn = handler
         try:
             logger.info(f"[ASR] 尝试 {name}...")
-            result = fn(audio_file)
+            result = fn(audio_file, language=language, use_itn=use_itn, context=context)
             if result and result.get("text"):
+                result["text"] = _normalize_chinese_text(result["text"])
+                for seg in result.get("segments", []):
+                    if seg.get("text"):
+                        seg["text"] = _normalize_chinese_text(seg["text"])
                 return result
         except Exception as e:
             logger.warning(f"[ASR] {name} 不可用: {e}")
+            errors.append(f"{name}: {str(e)[:160]}")
 
     raise RuntimeError(
-        "所有 ASR 引擎均不可用，请安装 faster-whisper "
-        "(pip install faster-whisper) 或配置 API key"
+        "所有 ASR 引擎均不可用。"
+        "可安装 faster-whisper 并下载模型，或在设置中配置可用的火山/阿里 ASR。"
+        f" 诊断: {'；'.join(errors)}"
     )
 
 
-def _whisper_recognize(audio_file):
+def _whisper_recognize(audio_file, language="zh", use_itn=True, context="", model_name=""):
     """faster-whisper 本地模型（免费）"""
     import time
     from faster_whisper import WhisperModel
 
     t0 = time.time()
-    logger.info("[ASR] faster-whisper base 模型识别中...")
-    model = WhisperModel("base", device="auto", compute_type="int8")
+    model_name = model_name or _db_key("whisper_model") or "small"
+    logger.info(f"[ASR] faster-whisper {model_name} 模型识别中...")
+    # Subtitle alignment does not need the heavier long-form recognition
+    # profile. Keep CPU pressure bounded on the 16GB desktop runtime.
+    model = WhisperModel(model_name, device="auto", compute_type="int8", cpu_threads=2)
+    initial_prompt = _build_whisper_prompt(context)
     segments_raw, info = model.transcribe(
         audio_file,
         beam_size=5,
-        language="zh",
+        language=language or "zh",
         vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 500},
+        initial_prompt=initial_prompt,
+        word_timestamps=True,
     )
 
     full_text = ""
@@ -99,11 +123,30 @@ def _whisper_recognize(audio_file):
         "words": words_all,
         "duration": round(info.duration, 1),
         "engine": "faster-whisper",
+        "model": model_name,
         "language": info.language,
     }
 
 
-def _volcengine_recognize(audio_file):
+def subtitleRecognition(audio_file: str, language: str = "zh", context: str = ""):
+    """Low-memory local ASR dedicated to subtitle timestamps.
+
+    This deliberately avoids paid ASR fallbacks and the default `small` model:
+    subtitle timing must not make the whole desktop service unstable.
+    """
+    if not os.path.exists(audio_file):
+        raise FileNotFoundError(f"音频文件不存在: {audio_file}")
+    model_name = _db_key("subtitle_whisper_model") or "base"
+    result = _whisper_recognize(audio_file, language=language, context=context, model_name=model_name)
+    result["text"] = _normalize_chinese_text(result.get("text", ""))
+    for segment in result.get("segments", []):
+        if segment.get("text"):
+            segment["text"] = _normalize_chinese_text(segment["text"])
+    result["purpose"] = "subtitle_alignment"
+    return result
+
+
+def _volcengine_recognize(audio_file, language="zh", use_itn=True, context=""):
     """火山引擎豆包语音识别 - 录音文件极速版"""
     import uuid
 
@@ -124,25 +167,24 @@ def _volcengine_recognize(audio_file):
         "X-Api-Sequence": "-1",
         "Content-Type": "application/json",
     }
-    body = json.dumps({
+    body = {
         "user": {"uid": key},
         "audio": {"data": audio_b64},
         "request": {"model_name": "bigmodel"},
-    })
-    result = subprocess.run(
-        [
-            "curl", "-s", "--max-time", "60", "-X", "POST",
-            "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash",
-        ]
-        + [item for pair in [["-H", f"{k}: {v}"] for k, v in headers.items()] for item in pair]
-        + ["-d", body],
-        capture_output=True,
-        text=True,
+    }
+    import requests
+    response = requests.post(
+        "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash",
+        headers=headers,
+        json=body,
         timeout=65,
     )
-    d = json.loads(result.stdout)
+    try:
+        d = response.json()
+    except ValueError:
+        raise Exception(f"火山引擎返回非 JSON(HTTP {response.status_code}): {response.text[:300]}")
     if "result" not in d:
-        raise Exception(f"火山引擎返回错误: {d}")
+        raise Exception(f"火山引擎返回错误(HTTP {response.status_code}): {d}")
 
     audio_info = d.get("audio_info", {})
     res = d.get("result", {})
@@ -175,7 +217,7 @@ def _volcengine_recognize(audio_file):
     }
 
 
-def _dashscope_recognize(audio_file):
+def _dashscope_recognize(audio_file, language="zh", use_itn=True, context=""):
     """阿里 DashScope ASR"""
     import dashscope
 
@@ -201,7 +243,7 @@ def _dashscope_recognize(audio_file):
     }
 
 
-def _funasr_recognize(audio_file, language):
+def _funasr_recognize(audio_file, language="zh", use_itn=True, context=""):
     """FunASR 本地模型（阿里达摩院，中文最强，需安装模型）"""
     from funasr import AutoModel
 
@@ -224,3 +266,37 @@ def _funasr_recognize(audio_file, language):
             "words": [],
         })
     return {"text": text.strip(), "segments": segments, "words": words_all, "engine": "funasr"}
+
+
+def _build_whisper_prompt(context: str = "") -> str:
+    context = re.sub(r"\s+", " ", context or "").strip()
+    base = "以下是一段中文抖音口播内容，请输出简体中文，保留自然标点。"
+    if not context:
+        return base
+    return f"{base} 参考标题和话题：{context[:260]}"
+
+
+def _normalize_chinese_text(text: str) -> str:
+    text = (text or "").strip()
+    if not text:
+        return ""
+    try:
+        from opencc import OpenCC
+        text = OpenCC("t2s").convert(text)
+    except Exception:
+        text = _basic_traditional_to_simplified(text)
+    text = re.sub(r"\s+", "", text)
+    text = re.sub(r"([。！？!?，,、；;：:]){2,}", r"\1", text)
+    return text.strip()
+
+
+def _basic_traditional_to_simplified(text: str) -> str:
+    table = str.maketrans({
+        "歲": "岁", "這": "这", "個": "个", "對": "对", "裡": "里", "裏": "里",
+        "麼": "么", "麼": "么", "麼": "么", "沒": "没", "來": "来", "發": "发",
+        "現": "现", "實": "实", "為": "为", "會": "会", "醫": "医", "記": "记",
+        "關": "关", "係": "系", "獲": "获", "與": "与", "應": "应", "種": "种",
+        "過": "过", "從": "从", "讓": "让", "妳": "你", "們": "们", "愛": "爱",
+        "獨": "独", "聲": "声", "體": "体", "號": "号", "視": "视", "頻": "频",
+    })
+    return text.translate(table)

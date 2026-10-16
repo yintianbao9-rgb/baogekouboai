@@ -8,6 +8,7 @@ const net = require('net')
 const http = require('http')
 const Database = require('better-sqlite3')
 const { computePaths, buildRuntimeEnv } = require('./runtimePaths')
+const { migrateLegacyDbLayout } = require('./userDataMigration')
 
 // ─── 临时 userData 处理 (R2-fix1 §1.6) ────────────────────
 // 测试场景:QINGYU_APP_USER_DATA 环境变量或 --user-data-dir= 参数指向临时目录
@@ -41,11 +42,13 @@ if (_overrideUd) {
 // ─── 路径配置 (R2-A 契约模块) ────────────────────
 const isDev = !app.isPackaged
 const USER_DATA = app.getPath('userData')
+const configuredPythonPort = Number.parseInt(process.env.QINGYU_PYTHON_PORT, 10)
 const RUNTIME_PATHS = computePaths({
   isPackaged: app.isPackaged,
   appRoot: isDev ? path.join(__dirname, '..', '..') : process.resourcesPath,
   resourcesPath: isDev ? path.join(__dirname, '..', '..') : process.resourcesPath,
   userData: USER_DATA,
+  pythonPort: Number.isInteger(configuredPythonPort) && configuredPythonPort > 0 ? configuredPythonPort : 15888,
 })
 // 兼容旧引用,R1/R2 切换期不要直接 rename
 const APP_ROOT = RUNTIME_PATHS.appRoot
@@ -62,6 +65,13 @@ let pythonLastExit = { code: null, signal: null, stderrTail: '', when: 0 }
 
 // ─── 数据库初始化 ─────────────────────────────────
 function initDatabase() {
+  const migration = migrateLegacyDbLayout(USER_DATA)
+  if (migration.backedUp.length) {
+    console.log(`[DB] Legacy db backup: ${migration.backedUp.join(', ')}`)
+  }
+  if (migration.migrated.length) {
+    console.log(`[DB] Restored missing root db: ${migration.migrated.join(', ')}`)
+  }
   const dbPath = path.join(USER_DATA, 'qingyu.db')
   db = new Database(dbPath)
   db.pragma('journal_mode = WAL')
@@ -947,18 +957,18 @@ function _installSmokeEvidenceHook(win) {
     writeFailure(`render-process-gone reason=${details.reason} exit=${details.exitCode}`)
   })
 
-  // 等 Vue/渲染器真挂上 DOM(避免只截到底色)
-  // Vue 整个挂在 #app 里,所以要查 #app.children 而不是 body.children(后者永远只有 #app 1 个)
+  // 等登录校验完成后的真实界面，避免只截到 App 启动占位层。
+  // App.vue 在登录页和已认证主界面就绪后写入 data-qingyu-auth-state。
   async function _waitForRendererReady(maxMs = 15000) {
     const start = Date.now()
     let lastReport = 0
     while (Date.now() - start < maxMs) {
       try {
-        const cnt = await win.webContents.executeJavaScript(
-          '(() => { const el = document.querySelector("#app"); return el ? el.children.length : -1; })()', true)
-        if (typeof cnt === 'number' && cnt >= 1) return cnt  // 真 Vue app 至少 1 个组件根
+        const state = await win.webContents.executeJavaScript(
+          'document.documentElement.dataset.qingyuAuthState || ""', true)
+        if (state === 'login' || state === 'authenticated') return state
         if (Date.now() - lastReport > 1000) {
-          console.log(`[Init] smoke 等 Vue 挂载,#app.children=${cnt}`)
+          console.log(`[Init] smoke 等登录界面就绪,state=${state || 'pending'}`)
           lastReport = Date.now()
         }
       } catch (e) {
@@ -969,14 +979,14 @@ function _installSmokeEvidenceHook(win) {
       }
       await new Promise(r => setTimeout(r, 200))
     }
-    return -1
+    return ''
   }
 
   win.webContents.on('did-finish-load', async () => {
     try {
-      const domChildren = await _waitForRendererReady()
-      if (domChildren < 1) {
-        writeFailure(`Renderer 未在 15s 内挂载真 Vue DOM(#app.children=${domChildren})`)
+      const authState = await _waitForRendererReady()
+      if (!authState) {
+        writeFailure('Renderer 未在 15s 内完成登录状态校验')
         return
       }
       const img = await win.webContents.capturePage()
@@ -985,7 +995,7 @@ function _installSmokeEvidenceHook(win) {
       const meta = {
         status: 'ok', did_finish_load: true,
         run_id: runId,
-        dom_children: domChildren,
+        auth_state: authState,
         url: win.webContents.getURL(), title: win.getTitle(),
         width: win.getBounds().width, height: win.getBounds().height,
         png_bytes: buf.length, when: new Date().toISOString(),
@@ -993,7 +1003,7 @@ function _installSmokeEvidenceHook(win) {
       }
       fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2))
       fs.writeFileSync(markerPath, JSON.stringify({ status: 'ok', run_id: runId }, null, 2))
-      console.log(`[Init] smoke 证据写入 ${dir} (run_id=${runId}, #app.children=${domChildren}, png=${buf.length}B)`)
+      console.log(`[Init] smoke 证据写入 ${dir} (run_id=${runId}, auth_state=${authState}, png=${buf.length}B)`)
     } catch (e) {
       writeFailure(`capturePage 失败: ${e.message}`)
     }

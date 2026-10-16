@@ -242,7 +242,7 @@ def _ensure_semaphore() -> threading.Semaphore:
 # 数字人 dispatch 顺序：HeyGen(推荐)→ LongCat → 阿里 720P → 阿里 480P → SadTalker。
 # 但这个 chain 只对未显式指定 engine 的情况生效；显式指定时按 _do_dispatch 单次执行不 failover。
 ENGINE_CHAIN = {
-    "digital_human": ["heygen", "longcat_cloud", "aliyun720", "aliyun480", "sadtalker"],
+    "digital_human": ["heygen", "open_avatar", "longcat_cloud", "aliyun720", "aliyun480", "sadtalker"],
     "default": ["primary"],
 }
 
@@ -262,7 +262,7 @@ _EXPERIMENTAL_ENGINES = {
 
 def _is_explicit_engine(engine: str) -> bool:
     """数字人专用：用户明确选了某引擎时，不连环 failover。"""
-    return engine == "heygen" or engine in _EXPERIMENTAL_ENGINES
+    return engine in {"heygen", "open_avatar"} or engine in _EXPERIMENTAL_ENGINES
 
 
 def _resolve_feature(feature: str) -> str:
@@ -537,6 +537,7 @@ def _do_dispatch(feature: str, engine: str, params: dict) -> dict:
                 script_text=params.get("script_text")
                 or params.get("text")
                 or "",
+                audio_file=params.get("audio_file") or "",
                 avatar_id=params.get("avatar_id") or "",
                 voice_id=params.get("voice_id") or "",
                 output_dir=params.get("output_dir") or "",
@@ -556,6 +557,15 @@ def _do_dispatch(feature: str, engine: str, params: dict) -> dict:
                 title=params.get("title") or "Fake HeyGen 口播",
                 aspect_ratio=params.get("aspect_ratio") or "9:16",
                 user_id=params.get("user_id"),
+            )
+        if engine == "open_avatar":
+            provider = importlib.import_module("openProviderModule")
+            return provider.generate_digital_human_job(
+                profile_id=params.get("open_profile_id") or "",
+                audio_file=params.get("audio_file") or "",
+                output_dir=params.get("output_dir") or "",
+                title=params.get("title") or "开放数字人口播",
+                aspect_ratio=params.get("aspect_ratio") or "9:16",
             )
         hm = importlib.import_module("humanModule")
         return hm.generateDigitalHuman(

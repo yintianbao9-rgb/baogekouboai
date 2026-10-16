@@ -23,6 +23,9 @@ Pillow>=10.0.0
 
 # ── Provider SDK(按需,缺依赖时模块自检失败) ──
 dashscope>=1.20.0
+# 离线转写主通道。模型不随 DMG 分发，首次使用由 faster-whisper 使用本机
+# Hugging Face 缓存或自动下载，避免每个安装包额外增加约 464MB。
+faster-whisper>=1.1.0
 # volcengineDhModule / humanModule 走 REST requests,不需要单独的 volcengine SDK
 # volcengine-python-sdk-mas 在 PyPI 上不存在;真要用火山 SDK 再单独加
 # volcengine>=1.0.0

@@ -1,8 +1,8 @@
 <template>
   <div class="studio-workbench">
     <div class="mode-switch">
-      <button class="mode-btn" :class="{active: mode === 'manual'}" @click="setMode('manual')"><ThunderboltOutlined /> 手动</button>
-      <button class="mode-btn" :class="{active: mode === 'auto'}" @click="setMode('auto')"><CloudSyncOutlined /> 自动</button>
+      <button class="mode-btn" title="每一步确认后再继续" :class="{active: mode === 'manual'}" @click="setMode('manual')"><ThunderboltOutlined /> 逐步操作</button>
+      <button class="mode-btn" title="按顺序自动执行后续步骤" :class="{active: mode === 'auto'}" @click="setMode('auto')"><CloudSyncOutlined /> 全自动</button>
       <button class="mode-icon" title="帮助"><QuestionCircleOutlined /></button>
     </div>
 
@@ -14,7 +14,7 @@
 
     <section class="workflow-grid">
       <div class="left-stack">
-        <article class="module-card extract-card" :class="{'step-active': currentStep === 1, 'step-done': currentStep > 1}">
+        <article data-workflow-step="1" class="module-card extract-card" :class="{'step-active': currentStep === 1, 'step-done': currentStep > 1}">
           <ModuleHeader :step="1" title="提取文案" :icon="FileSearchOutlined" />
 
           <label class="field-label">视频链接</label>
@@ -49,7 +49,7 @@
           />
         </article>
 
-        <article class="module-card rewrite-card" :class="{'step-active': currentStep === 2, 'step-done': currentStep > 2}">
+        <article data-workflow-step="2" class="module-card rewrite-card" :class="{'step-active': currentStep === 2, 'step-done': currentStep > 2}">
           <ModuleHeader :step="2" title="改写文案" :icon="EditOutlined" />
 
           <div class="two-cols">
@@ -58,6 +58,15 @@
               <a-select v-model:value="rewriteStyle" class="full-width">
                 <a-select-option v-for="item in rewriteOptions" :key="item.id" :value="item.name">
                   {{ item.name }}
+                </a-select-option>
+              </a-select>
+            </div>
+            <div>
+              <label class="field-label">文案改写 API</label>
+              <a-select v-model:value="openLlmProfileId" class="full-width" @change="persistOpenLlmProfile">
+                <a-select-option value="">请选择文案 API</a-select-option>
+                <a-select-option v-for="item in openLlmProfiles" :key="item.id" :value="item.id">
+                  {{ item.name }} · {{ item.model_id || 'default' }}
                 </a-select-option>
               </a-select>
             </div>
@@ -96,18 +105,23 @@
       </div>
 
       <div class="middle-stack">
-        <article class="module-card voice-card" :class="{'step-active': currentStep === 3, 'step-done': currentStep > 3}">
+        <article data-workflow-step="3" class="module-card voice-card" :class="{'step-active': currentStep === 3, 'step-done': currentStep > 3}">
           <ModuleHeader :step="3" title="声音设置" :icon="SoundOutlined">
             <button class="text-link" @click="goVoiceClone">上传声音</button>
           </ModuleHeader>
 
-          <div class="status-pill" :class="{ ready: voices.length }">
-            {{ voices.length ? '声音加载成功 · 在线' : '声音未加载，使用默认音色' }}
+          <div class="status-pill" :class="{ ready: selectedVoiceUsesApi }">
+            {{ voiceStatusText }}
           </div>
 
           <label class="field-label">选择声音</label>
           <div class="select-with-icon">
-              <a-select v-model:value="voiceId" class="full-width">
+              <a-select
+                v-model:value="voiceId"
+                class="full-width"
+                popup-class-name="voice-select-dropdown"
+                @dropdown-visible-change="voiceMenuOpen = $event"
+              >
                 <a-select-option v-for="voice in voices" :key="voice.id" :value="voice.id">
                 {{ voice.name }}<template v-if="voice.scene"> · {{ voice.scene }}</template>
               </a-select-option>
@@ -144,11 +158,12 @@
             <SoundOutlined />
             <strong>克隆的声音将在这里播放</strong>
             <span>{{ ttsAudio ? `已生成 ${ttsDuration || '-'} 秒音频` : '稍候或点击上方试听音频' }}</span>
-            <audio v-if="ttsAudio" :src="mediaSrc(ttsAudio)" controls />
+            <!-- macOS 原生 audio controls 会盖住 DOM popup；选声音时暂时卸载它。 -->
+            <audio v-if="ttsAudio && !voiceMenuOpen" :src="mediaSrc(ttsAudio)" controls />
           </div>
         </article>
 
-        <article class="module-card human-card" :class="{'step-active': currentStep === 4, 'step-done': currentStep > 4}">
+        <article data-workflow-step="4" class="module-card human-card" :class="{'step-active': currentStep === 4, 'step-done': currentStep > 4}">
           <ModuleHeader :step="4" title="口播形象" :icon="UserOutlined">
             <button class="text-link" @click="goDigitalHuman">数字人设置</button>
           </ModuleHeader>
@@ -162,6 +177,15 @@
               <RobotOutlined />
               <strong>HeyGen 数字人</strong>
               <span>推荐 · BYOK 商业主线</span>
+            </button>
+            <button
+              class="visual-mode"
+              :class="{ active: visualMode === 'open_avatar' }"
+              @click="setOpenAvatarMode"
+            >
+              <ApiOutlined />
+              <strong>开放数字人</strong>
+              <span>本机/局域网模型</span>
             </button>
             <button
               class="visual-mode"
@@ -194,19 +218,28 @@
 
           <template v-if="visualMode === 'heygen'">
             <a-alert
-              v-if="!heygenConfigured"
-              type="warning"
-              show-icon
-              style="margin-bottom:8px"
-              message="尚未配置 HeyGen API Key"
-              description="点下方按钮去数字人页面配置一下"
-            />
-            <a-alert
-              v-else
+              v-if="heygenWebsiteConnected"
               type="success"
               show-icon
               style="margin-bottom:8px"
-              :message="`HeyGen 已连接 · ${heygenKeyMasked}`"
+              message="HeyGen 网页账号已连接"
+              description="将使用本机 OAuth 会话提交并生成数字人视频。"
+            />
+            <a-alert
+              v-else-if="heygenConfigured"
+              type="warning"
+              show-icon
+              style="margin-bottom:8px"
+              message="HeyGen 网页账号未连接"
+              :description="`检测到历史 API Key（${heygenKeyMasked}），但它不等于网页 OAuth 登录。请先连接网页账号。`"
+            />
+            <a-alert
+              v-else
+              type="warning"
+              show-icon
+              style="margin-bottom:8px"
+              message="HeyGen 网页账号未连接"
+              description="请先在数字人页面完成 HeyGen 网页 OAuth 登录。"
             />
             <label class="field-label">选一个 HeyGen 数字人</label>
             <a-select
@@ -221,8 +254,23 @@
               :description="`还没有保存的 HeyGen 数字人，${heygenConfigured ? '去数字人页配置' : '先去数字人页填写 Key 和 Avatar/Voice'}`"
             />
             <a-space style="margin-top:8px;width:100%" wrap>
-              <a-button v-if="!heygenConfigured" type="primary" @click="goDigitalHuman">去配置 HeyGen</a-button>
+              <a-button v-if="!heygenWebsiteConnected" type="primary" @click="goDigitalHuman">连接 HeyGen 网页账号</a-button>
               <a-button @click="refreshHeygenProfiles">刷新列表</a-button>
+            </a-space>
+          </template>
+
+          <template v-else-if="visualMode === 'open_avatar'">
+            <label class="field-label">选择数字人 API</label>
+            <a-select
+              v-if="openAvatarProfiles.length"
+              v-model:value="openAvatarProfileId"
+              class="full-width"
+              :options="openAvatarProfileOptions"
+            />
+            <a-empty v-else style="margin:12px 0" description="还没有配置数字人 API" />
+            <a-space style="margin-top:8px;width:100%" wrap>
+              <a-button type="primary" @click="goOpenProviders">配置 API</a-button>
+              <a-button @click="refreshOpenAvatarProfiles">刷新列表</a-button>
             </a-space>
           </template>
 
@@ -267,11 +315,21 @@
             <strong>{{ visualPreviewTitle }}</strong>
             <span>{{ visualPreviewDesc }}</span>
           </div>
+          <a-button
+            v-if="avatarVideo"
+            type="primary"
+            block
+            class="primary-gradient enter-caption-btn"
+            :loading="asrRunning"
+            @click="enterCaptionStage"
+          >
+            <EditOutlined /> 进入第 5 步并生成字幕
+          </a-button>
         </article>
       </div>
 
       <div class="right-stack">
-        <article class="module-card edit-card" :class="{'step-active': currentStep === 5, 'step-done': currentStep > 5}">
+        <article data-workflow-step="5" class="module-card edit-card" :class="{'step-active': currentStep === 5, 'step-done': currentStep > 5}">
           <ModuleHeader :step="5" title="视频剪辑" :icon="ExperimentOutlined" />
 
           <div class="edit-layout">
@@ -282,19 +340,14 @@
                 <a-button @click="pickVideoSource"><FolderOpenOutlined /></a-button>
               </div>
 
-              <label class="field-label">字幕设置（关闭字幕后，才可以配置音频说）</label>
+              <label class="field-label">自动字幕（按第 2 步文案校对）</label>
               <div class="toggle-row">
-                <a-checkbox v-model:checked="subtitleEnabled">启用</a-checkbox>
-                <a-radio-group v-model:value="subtitleMode">
-                  <a-radio value="filter">字幕过滤</a-radio>
-                  <a-radio value="only">仅打字幕</a-radio>
-                  <a-radio value="none">不叠加原视频字幕进度</a-radio>
-                </a-radio-group>
+                <a-checkbox v-model:checked="subtitleEnabled">生成并叠加字幕</a-checkbox>
               </div>
 
               <div class="three-cols">
                 <div>
-                  <label class="field-label">混剪（选中后）素材</label>
+                  <label class="field-label">混剪素材</label>
                   <a-select v-model:value="mixMaterial" class="full-width">
                     <a-select-option value="none">不混剪</a-select-option>
                     <a-select-option value="auto">自动混剪</a-select-option>
@@ -334,8 +387,8 @@
                 </div>
               </div>
 
-              <label class="field-label">剪辑口（自动识别静音片段）</label>
-              <a-checkbox v-model:checked="autoCut">启用剪辑口</a-checkbox>
+              <label class="field-label">静音片段处理</label>
+              <a-checkbox v-model:checked="autoCut">自动剪除静音片段</a-checkbox>
 
               <div class="action-row bottom-actions">
                 <a-button @click="autoGenerateSubtitles"><EditOutlined /> 编辑字幕</a-button>
@@ -366,13 +419,13 @@
         </article>
 
         <div class="bottom-grid">
-          <article class="module-card export-card" :class="{'step-active': currentStep === 6, 'step-done': currentStep > 6}">
+          <article data-workflow-step="6" class="module-card export-card" :class="{'step-active': currentStep === 6, 'step-done': currentStep > 6}">
             <ModuleHeader :step="6" title="视频导出（用于发布）" :icon="FileDoneOutlined" />
 
-            <label class="field-label">标题</label>
+            <label class="field-label">发布标题</label>
             <div class="joined-control mini">
-              <a-input v-model:value="titleH1" placeholder="输入视频标题" />
-              <a-button @click="generateTitle">一键生成</a-button>
+              <a-input v-model:value="titleH1" placeholder="输入发布标题" />
+              <a-button :loading="publishCopyGenerating" @click="generatePublishCopy">生成发布文案</a-button>
             </div>
 
             <label class="field-label">视频封面</label>
@@ -390,12 +443,15 @@
               </div>
             </div>
 
-            <label class="field-label">描述</label>
-            <a-textarea v-model:value="description" :rows="2" placeholder="输入视频描述..." />
-            <div class="desc-counter">{{ description.length }}/100</div>
+            <label class="field-label">介绍文案</label>
+            <a-textarea v-model:value="description" :rows="2" :maxlength="300" placeholder="输入视频介绍文案..." />
+            <div class="desc-counter">{{ description.length }}/300</div>
+
+            <label class="field-label">话题</label>
+            <a-input v-model:value="publishTopics" placeholder="#企业AI #AI落地 #口播视频" />
           </article>
 
-          <article class="module-card publish-card" :class="{'step-active': currentStep === 7, 'step-done': currentStep >= 7}">
+          <article data-workflow-step="7" class="module-card publish-card" :class="{'step-active': currentStep === 7, 'step-done': currentStep >= 7}">
             <ModuleHeader :step="7" title="成片交付" :icon="CloudUploadOutlined" />
 
             <div class="two-cols">
@@ -415,12 +471,21 @@
               </div>
             </div>
 
-            <label class="field-label">交付能力</label>
+            <label class="field-label">发布</label>
             <div class="publish-options">
+              <a-button
+                type="primary"
+                class="primary-gradient publish-button"
+                :loading="publishing"
+                :disabled="!finalVideo"
+                @click="publishToDouyin"
+              >
+                <CloudUploadOutlined /> 一键发布到抖音
+              </a-button>
               <a-button @click="openVideo" :disabled="!finalVideo">▶️ 播放/打开</a-button>
               <a-button @click="copyFinalPath" :disabled="!finalVideo">复制路径</a-button>
               <a-button @click="copyTaskId" :disabled="!workflow.avatar_task_id">复制 task_id</a-button>
-              <a-tag color="orange">多平台发布能力待接入</a-tag>
+              <a-tag color="blue">首次需在抖音创作中心登录确认</a-tag>
             </div>
           </article>
         </div>
@@ -438,6 +503,7 @@ import scriptsManifest from '../../resources/scripts-templates/manifest.json'
 import backgroundsManifest from '../../resources/backgrounds/manifest.json'
 import subtitleManifest from '../../resources/subtitle-styles/manifest.json'
 import {
+  ApiOutlined,
   CloudSyncOutlined,
   CloudUploadOutlined,
   CopyOutlined,
@@ -493,6 +559,9 @@ const scriptText = ref('')
 const titleH1 = ref('')
 const titleH2 = ref('')
 const description = ref('')
+const publishTopics = ref('')
+const publishCopyGenerating = ref(false)
+const publishing = ref(false)
 
 // R1-D: workflowState 真实接入,持久化到 localStorage
 const workflow = ref(loadWorkflow() || getInitialState())
@@ -523,8 +592,7 @@ function scrollToStep(n, { smooth = true } = {}) {
   if (n < 1 || n > 7) return
   currentStep.value = n
   nextTick(() => {
-    const cards = document.querySelectorAll('.module-card')
-    const card = cards[n - 1]
+    const card = document.querySelector(`[data-workflow-step="${n}"]`)
     if (card) {
       card.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' })
     }
@@ -550,6 +618,8 @@ const parsing = ref(false)
 const uploadVideoInput = ref(null)
 const rewriting = ref(false)
 const titleGenerating = ref(false)
+const openLlmProfileId = ref('')
+const openLlmProfiles = ref([])
 
 const rewriteOptions = ref([
   { id: 'general', name: '通用口播脚本' },
@@ -569,22 +639,37 @@ const emotionStrength = ref(0.3)
 const ttsRunning = ref(false)
 const ttsAudio = ref('')
 const ttsDuration = ref(0)
+const voiceMenuOpen = ref(false)
+
+const selectedVoice = computed(() =>
+  voices.value.find(item => item.id === voiceId.value) || null
+)
+const selectedVoiceUsesApi = computed(() =>
+  /^(api_|open_voice:)/.test(String(voiceId.value || ''))
+)
+const voiceStatusText = computed(() => {
+  if (selectedVoiceUsesApi.value) return `已选择 API 音色：${selectedVoice.value?.name || '自定义声音'}`
+  if (voices.value.length) return `已加载 ${voices.value.length} 个声音；预设音色需另行配置 MiniMax Key`
+  return '尚未加载声音，请在“上传声音”或“API 配置”中添加'
+})
 
 const digitalHumans = ref([])
-const visualMode = ref('heygen')  // 默认走商业主线
+const visualMode = ref('heygen')
 const avatarVideo = ref(null)
 const humanVersion = ref('高清基础版V2')
 const humanGenerating = ref(false)
 const heygenProfileId = ref('')
 const heygenProfiles = ref([])
 const heygenConfigured = ref(false)
+const heygenWebsiteConnected = ref(false)
 const heygenKeyMasked = ref('')
 const heygenSubmitting = ref(false)
 const heygenLastTaskId = ref('')
+const openAvatarProfileId = ref('')
+const openAvatarProfiles = ref([])
 const avatarProviderJobId = ref(workflow.value.avatar_provider_job_id || '')
 
 const subtitleEnabled = ref(true)
-const subtitleMode = ref('filter')
 const mixMaterial = ref('none')
 const bgmList = ref([])
 const bgmFile = ref(null)
@@ -600,6 +685,8 @@ const bgmVol = ref(0.3)
 const voiceVol = ref(1)
 const autoCut = ref(false)
 const subtitles = ref([])
+const subtitleSource = ref('')
+const asrRunning = ref(false)
 const composing = ref(false)
 const finalVideo = ref('')
 
@@ -611,6 +698,7 @@ const closeAfterPublish = ref(false)
 
 const visualActionLabel = computed(() => {
   if (visualMode.value === 'heygen') return heygenProfileId.value ? '用这个 HeyGen 数字人提交' : '选择数字人或去配置'
+  if (visualMode.value === 'open_avatar') return openAvatarProfileId.value ? '用这个开放数字人提交' : '选择数字人或去配置'
   if (visualMode.value === 'video') return avatarVideo.value ? '已选择视频' : '选择视频'
   if (visualMode.value === 'photo') return '去生成照片口播'
   return '使用无人物模式'
@@ -618,6 +706,7 @@ const visualActionLabel = computed(() => {
 
 const visualActionIcon = computed(() => {
   if (visualMode.value === 'heygen') return RobotOutlined
+  if (visualMode.value === 'open_avatar') return ApiOutlined
   if (visualMode.value === 'video') return FolderOpenOutlined
   if (visualMode.value === 'photo') return UserOutlined
   return PictureOutlined
@@ -625,6 +714,7 @@ const visualActionIcon = computed(() => {
 
 const visualPreviewIcon = computed(() => {
   if (visualMode.value === 'heygen') return RobotOutlined
+  if (visualMode.value === 'open_avatar') return ApiOutlined
   if (visualMode.value === 'video') return VideoCameraOutlined
   if (visualMode.value === 'photo') return UserOutlined
   return PictureOutlined
@@ -635,6 +725,10 @@ const visualPreviewTitle = computed(() => {
     if (!heygenConfigured.value) return '需要先配置 HeyGen'
     const p = heygenProfiles.value.find(item => item.id === heygenProfileId.value)
     return p ? `HeyGen 数字人「${p.name}」` : '选择已保存的 HeyGen 数字人'
+  }
+  if (visualMode.value === 'open_avatar') {
+    const p = openAvatarProfiles.value.find(item => item.id === openAvatarProfileId.value)
+    return p ? `开放数字人「${p.name}」` : '选择已保存的开放数字人'
   }
   if (visualMode.value === 'video') return avatarVideo.value ? '已选择真人口播视频' : '等待选择真人视频'
   if (visualMode.value === 'photo') return '实验引擎在独立页面生成'
@@ -647,6 +741,10 @@ const visualPreviewDesc = computed(() => {
     const p = heygenProfiles.value.find(item => item.id === heygenProfileId.value)
     return p ? `Avatar=${p.avatar_id.slice(0, 12)}… · Voice=${p.voice_id ? p.voice_id.slice(0, 12) : '默认'}…` : '请选一个 HeyGen 数字人再提交'
   }
+  if (visualMode.value === 'open_avatar') {
+    const p = openAvatarProfiles.value.find(item => item.id === openAvatarProfileId.value)
+    return p ? `avatar=${p.avatar_id || '-'} · ${p.base_url}` : '先到“API 配置”页填写数字人 API 地址'
+  }
   if (visualMode.value === 'video') return avatarVideo.value ? avatarVideo.value.split('/').pop() : '推荐使用已录制真人口播素材'
   if (visualMode.value === 'photo') return `${humanVersion.value}，生成后可作为剪辑视频源`
   return '用配音、字幕、背景和素材完成视频'
@@ -657,6 +755,9 @@ const heygenProfileOptions = computed(() =>
     value: p.id,
     label: `${p.name} · ${p.avatar_id.slice(0, 12)}…`,
   }))
+)
+const openAvatarProfileOptions = computed(() =>
+  openAvatarProfiles.value.map(p => ({ value: p.id, label: `${p.name} · ${p.avatar_id || '-'}` }))
 )
 
 const videoSourceLabel = computed(() => {
@@ -669,7 +770,11 @@ const videoSourceLabel = computed(() => {
 const selectedBackground = computed(() =>
   backgroundList.value.find(item => item.id === backgroundId.value) || null
 )
-const composeBlocked = computed(() => visualMode.value === 'heygen' && !avatarVideo.value)
+
+const selectedSubtitleStyle = computed(() =>
+  subtitleStyles.value.find(item => item.id === subtitleStyleId.value) || null
+)
+const composeBlocked = computed(() => ['heygen', 'open_avatar'].includes(visualMode.value) && !avatarVideo.value)
 
 onMounted(async () => {
   // R1-D: 恢复已持久化的 workflow state
@@ -680,8 +785,14 @@ onMounted(async () => {
     loadDigitalHumans(),
     loadBgmResources(),
     loadRecentDraft(),
+    refreshOpenLlmProfiles(),
     refreshHeygenProfiles(),
+    refreshOpenAvatarProfiles(),
   ])
+  const configuredVoice = voices.value.find(item => /^(api_|open_voice:)/.test(String(item.id || '')))
+  if (configuredVoice && !/^(api_|open_voice:)/.test(String(voiceId.value || ''))) {
+    voiceId.value = configuredVoice.id
+  }
 })
 
 onUnmounted(() => {
@@ -806,7 +917,11 @@ async function loadVoices() {
       : []
     if (list.length) {
       voices.value = mergeVoices(voices.value, list)
-      if (!voices.value.some(v => v.id === voiceId.value) && voices.value[0]) {
+      const configuredVoice = voices.value.find(item => /^(api_|open_voice:)/.test(String(item.id || '')))
+      if (configuredVoice && !/^(api_|open_voice:)/.test(String(voiceId.value || ''))) {
+        // 内置预设不会继承自定义 API 音色的密钥，优先选用户已保存的可调用音色。
+        voiceId.value = configuredVoice.id
+      } else if (!voices.value.some(v => v.id === voiceId.value) && voices.value[0]) {
         voiceId.value = voices.value[0].id
       }
     }
@@ -1058,7 +1173,7 @@ async function rewriteScript() {
       const r = await call('fakePipelineModule', 'rewrite_text', { text: base })
       resultText = r.rewritten || ''
     } else {
-      // 真实模式:走 llmModule.sendMessage
+      // 真实模式：只走用户选择的开放文案 API。
       const prompt = `你是爆款短视频口播脚本改写专家。请将下面这段原始文案，**真正重新创作**一份短视频口播脚本。
 
 【改写要求 - 必须严格遵守】
@@ -1075,8 +1190,7 @@ async function rewriteScript() {
 ${base}
 
 【改写后的口播脚本】`
-      const r = await call('llmModule', 'sendMessage', { prompt })
-      resultText = String(r?.text || r || '').trim()
+      resultText = await generateTextWithApi(prompt)
     }
     scriptText.value = resultText
     syncWorkflow({
@@ -1107,8 +1221,7 @@ async function generateTitle() {
       title = `【Fake】${base.slice(0, 16)}`
     } else {
       const prompt = `基于下面短视频文案生成一个吸引人的中文标题，12字以内，只输出标题。\n\n${base}`
-      const r = await call('llmModule', 'sendMessage', { prompt })
-      title = String(r?.text || r || '').replace(/[「」"']/g, '').trim().slice(0, 24)
+      title = (await generateTextWithApi(prompt)).replace(/[「」"']/g, '').trim().slice(0, 24)
     }
     titleH1.value = title
     message.success('标题生成完成')
@@ -1119,9 +1232,71 @@ async function generateTitle() {
   }
 }
 
+function normalizeTopics(value) {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  return raw.split(/[\s,，]+/).filter(Boolean).map(topic => {
+    const clean = topic.replace(/^#+/, '').replace(/[#!！]/g, '').trim()
+    return clean ? `#${clean}` : ''
+  }).filter(Boolean).slice(0, 5).join(' ')
+}
+
+function parsePublishCopy(raw, base) {
+  const text = String(raw || '').trim()
+  const jsonText = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+  try {
+    const result = JSON.parse(jsonText)
+    return {
+      title: String(result.title || '').trim(),
+      description: String(result.description || '').trim(),
+      topics: normalizeTopics(Array.isArray(result.topics) ? result.topics.join(' ') : result.topics),
+    }
+  } catch {
+    return {
+      title: text.split(/\n/)[0].replace(/^标题[：:]/, '').trim().slice(0, 24),
+      description: base.slice(0, 100).trim(),
+      topics: '#口播视频 #短视频创作',
+    }
+  }
+}
+
+async function generatePublishCopy() {
+  const base = scriptText.value || sourceText.value
+  if (!base.trim()) {
+    message.warning('请先准备第 2 步口播文案')
+    return
+  }
+  publishCopyGenerating.value = true
+  try {
+    let result
+    if (isFakeE2E) {
+      result = {
+        title: `【Fake】${base.slice(0, 16)}`,
+        description: base.slice(0, 80),
+        topics: '#口播视频 #AI创作',
+      }
+    } else {
+      const prompt = `基于下列中文短视频口播稿，生成可直接发布到抖音的发布信息。\n只返回 JSON，不要 markdown：{"title":"不超过20字","description":"80到140字，口语化介绍，不复述整篇","topics":["话题1","话题2","话题3"]}\n话题不要带#，3到5个。\n\n口播稿：\n${base}`
+      result = parsePublishCopy(await generateTextWithApi(prompt), base)
+    }
+    titleH1.value = result.title || titleH1.value || base.slice(0, 20)
+    description.value = String(result.description || base.slice(0, 100)).slice(0, 300)
+    publishTopics.value = normalizeTopics(result.topics || publishTopics.value || '#口播视频 #短视频创作')
+    message.success('已生成标题、介绍文案和话题')
+  } catch (error) {
+    message.error('发布文案生成失败: ' + (error.message || '未知错误'))
+  } finally {
+    publishCopyGenerating.value = false
+  }
+}
+
 async function runTTS() {
   if (!scriptText.value.trim()) {
     message.warning('请先准备改写文案')
+    return
+  }
+  if (!isFakeE2E && !/^(api_|open_voice:)/.test(String(voiceId.value || ''))) {
+    message.warning('当前是内置预设音色，未绑定可用 API Key。请在下拉框选择已保存的 API 音色。')
     return
   }
   ttsRunning.value = true
@@ -1179,41 +1354,142 @@ async function runTTS() {
   }
 }
 
-function autoGenerateSubtitles() {
-  if (!scriptText.value.trim()) {
-    message.warning('请先准备文案')
+async function autoGenerateSubtitles() {
+  const speechFile = getComposeAudioFile()
+  if (!speechFile) {
+    message.warning('请先准备配音或数字人视频，再按真实音频提取字幕')
+    return false
+  }
+  asrRunning.value = true
+  try {
+    const data = await call('videoParserModule', 'transcribe_subtitles_file', { file_path: speechFile, context: scriptText.value.slice(0, 500) })
+    const timed = subtitlesFromAsrSegments(data?.segments || [])
+    if (!timed.length) throw new Error('未获得带时间戳的字幕')
+    const referenceScript = scriptText.value.trim()
+    subtitles.value = referenceScript ? alignScriptToSubtitleTiming(timed, referenceScript) : timed
+    subtitleSource.value = speechFile
+    // 字幕内容变化后，旧成片必定过期，不能继续显示为当前结果。
+    finalVideo.value = ''
+    message.success(referenceScript
+      ? `已按第 2 步文案校对生成 ${timed.length} 条字幕，请重新预览视频`
+      : `已按真实配音生成 ${timed.length} 条字幕`)
+    return true
+  } catch (error) {
+    message.error(`字幕提取失败：${error.message || '本地 ASR 未返回时间轴'}`)
+    return false
+  } finally {
+    asrRunning.value = false
+  }
+}
+
+async function enterCaptionStage() {
+  if (!avatarVideo.value) {
+    message.warning('请先在第 4 步生成或选择数字人视频')
     return
   }
-  const text = scriptText.value.replace(/\n/g, ' ')
-  const sentences = text.split(/[，。！？,\.!\?~～、\n]+/).map(s => s.trim()).filter(Boolean)
-  const totalLen = Math.max(text.length, 1)
-  const totalDur = ttsDuration.value || Math.max(8, totalLen * 0.22)
-  const charsPerSec = totalLen / totalDur
-  let cursor = 0
-  subtitles.value = sentences.map((sentence, index) => {
-    const duration = Math.max(1.2, sentence.length / charsPerSec)
-    const sub = {
+  scrollToStep(5)
+  if (subtitleEnabled.value) await autoGenerateSubtitles()
+}
+
+function getComposeAudioFile() {
+  // 本地上传的真人视频使用自身原声；HeyGen 则始终使用第 3 步上传给
+  // HeyGen 驱动口型的同一条音频，字幕和最终合成绝不能换音轨。
+  if (visualMode.value === 'video' && avatarVideo.value) {
+    return avatarVideo.value
+  }
+  return ttsAudio.value
+}
+
+function subtitlesFromAsrSegments(segments) {
+  const words = (segments || []).flatMap(segment => segment.words || []).filter(word => word?.word && Number.isFinite(Number(word.start)) && Number.isFinite(Number(word.end)))
+  if (!words.length) {
+    return (segments || []).map((segment, index) => ({
       index,
-      start: Number(cursor.toFixed(1)),
-      end: Number((cursor + duration).toFixed(1)),
-      text: sentence
+      start: Number(Number(segment.start || 0).toFixed(2)),
+      end: Number(Number(segment.end || 0).toFixed(2)),
+      text: String(segment.text || '').trim(),
+    })).filter(item => item.text && item.end > item.start)
+  }
+
+  const result = []
+  let chunk = []
+  const flush = () => {
+    if (!chunk.length) return
+    const text = chunk.map(item => String(item.word).trim()).join('').trim()
+    if (text) result.push({
+      index: result.length,
+      start: Number(Number(chunk[0].start).toFixed(2)),
+      end: Number(Number(chunk[chunk.length - 1].end).toFixed(2)),
+      text,
+    })
+    chunk = []
+  }
+  for (const word of words) {
+    chunk.push(word)
+    const text = chunk.map(item => String(item.word).trim()).join('')
+    const elapsed = Number(word.end) - Number(chunk[0].start)
+    if (/[，。！？,.!?；;]$/.test(String(word.word)) || text.length >= 15 || elapsed >= 3.8) flush()
+  }
+  flush()
+  return result.filter(item => item.end > item.start)
+}
+
+function alignScriptToSubtitleTiming(timedSubtitles, script) {
+  const reference = String(script || '').replace(/\s+/g, '').trim()
+  if (!reference || !timedSubtitles.length) return timedSubtitles
+
+  let cursor = 0
+  return timedSubtitles.map((item, index) => {
+    const remainingSlots = timedSubtitles.length - index - 1
+    const remainingChars = reference.length - cursor
+    const duration = Math.max(0.1, item.end - item.start)
+    const remainingDuration = timedSubtitles.slice(index).reduce(
+      (sum, slot) => sum + Math.max(0.1, slot.end - slot.start), 0
+    )
+    const proportionalLength = Math.round(remainingChars * duration / remainingDuration)
+    const maxLength = Math.max(1, remainingChars - remainingSlots)
+    let take = Math.min(Math.max(1, proportionalLength), maxLength)
+
+    // 让字幕尽量在中文标点处断开，正文仍完全来自第 2 步文案。
+    if (index < timedSubtitles.length - 1) {
+      const forwardEnd = Math.min(reference.length - remainingSlots, cursor + take + 6)
+      const forwardBreak = reference.slice(cursor + take, forwardEnd).search(/[，。！？；：]/)
+      if (forwardBreak >= 0) take += forwardBreak + 1
     }
-    cursor += duration
-    return sub
-  })
-  message.success(`已生成 ${subtitles.value.length} 条字幕`)
+
+    const text = reference.slice(cursor, cursor + take)
+    cursor += take
+    return { ...item, text }
+  }).filter(item => item.text && item.end > item.start)
 }
 
 async function composeVideo() {
-  if (!ttsAudio.value) {
+  // R1-E 硬约束:heygen/fake_heygen 必须有 avatarVideo,否则禁用
+  if (visualMode.value === 'heygen' && !avatarVideo.value) {
+    message.error('数字人模式下必须先生成数字人视频才能合成。请先在第 4 步提交数字人。')
+    return
+  }
+  if (visualMode.value === 'heygen' && !ttsAudio.value) {
+    message.error('请先在第 3 步生成声音。HeyGen 数字人必须由这条声音驱动。')
+    return
+  }
+  if (visualMode.value !== 'heygen' && visualMode.value !== 'video' && !ttsAudio.value) {
     await runTTS()
     if (!ttsAudio.value) return
   }
-  if (!subtitles.value.length && subtitleEnabled.value) autoGenerateSubtitles()
-  // R1-E 硬约束:heygen/fake_heygen 必须有 avatarVideo,否则禁用
-  if ((visualMode.value === 'heygen') && !avatarVideo.value) {
-    message.error('数字人模式下必须先生成数字人视频才能合成。请先在第 4 步提交数字人。')
+  const speechFile = getComposeAudioFile()
+  if (!speechFile) {
+    message.error('没有可用于合成的音轨')
     return
+  }
+  if (subtitleEnabled.value && (!subtitles.value.length || subtitleSource.value !== speechFile)) {
+    const ready = await autoGenerateSubtitles()
+    if (!ready) return
+  }
+  if (visualMode.value === 'heygen') {
+    message.info('已使用第 3 步声音，确保口型、音频和字幕一致')
+  } else if (visualMode.value === 'video') {
+    message.info('已使用上传视频原声，确保口型、音频和字幕一致')
   }
   composing.value = true
   try {
@@ -1232,12 +1508,14 @@ async function composeVideo() {
     const composeConfig = {
       template: null,
       subtitles: subtitleEnabled.value ? toPlainSubtitles(subtitles.value) : [],
-      audioFile: String(ttsAudio.value || ''),
+      audioFile: String(speechFile),
       videoFile: videoFile,
       bgmFile: bgmEnabled.value ? bgmFile.value : null,
       bgColor: selectedBackground.value?.type === 'color' ? selectedBackground.value.color : '#0a0a0a',
-      titleH1: String(titleH1.value || ''),
-      titleH2: String(titleH2.value || ''),
+      // 第 6 步标题是发布元数据，不应永久烧录到视频画面。
+      titleH1: '',
+      titleH2: '',
+      burnTitle: false,
       outputFile: String(outPath || ''),
       // R1-E 硬指标:720x1280
       width: 720,
@@ -1245,6 +1523,9 @@ async function composeVideo() {
       voiceVol: Number(voiceVol.value || 1),
       bgmVol: Number(bgmVol.value || 0),
       subtitleStyleId: String(subtitleStyleId.value || ''),
+      subtitleStyle: selectedSubtitleStyle.value
+        ? JSON.parse(JSON.stringify(selectedSubtitleStyle.value))
+        : null,
       backgroundId: String(backgroundId.value || '')
     }
     const result = window.api?.videoComposition?.compose
@@ -1291,6 +1572,10 @@ async function pickVideoSource() {
   if (file) {
     visualMode.value = 'video'
     avatarVideo.value = file
+    // 新的视频源必须丢弃旧成片和旧字幕，避免界面把历史输出误认为当前结果。
+    finalVideo.value = ''
+    subtitles.value = []
+    subtitleSource.value = ''
   }
 }
 
@@ -1306,11 +1591,57 @@ function setHeygenMode() {
   }
 }
 
+function setOpenAvatarMode() {
+  visualMode.value = 'open_avatar'
+  if (!openAvatarProfiles.value.length) refreshOpenAvatarProfiles()
+}
+
+function persistOpenLlmProfile() {
+  try { localStorage.setItem('qingyu_open_llm_profile_id', openLlmProfileId.value || '') } catch {}
+}
+
+async function refreshOpenLlmProfiles() {
+  try {
+    const list = await call('openProviderModule', 'list_profiles', { kind: 'llm' })
+    openLlmProfiles.value = list?.profiles || []
+    const saved = (() => { try { return localStorage.getItem('qingyu_open_llm_profile_id') || '' } catch { return '' } })()
+    if (saved && openLlmProfiles.value.some(item => item.id === saved)) openLlmProfileId.value = saved
+    else if (!openLlmProfileId.value && openLlmProfiles.value.length) openLlmProfileId.value = openLlmProfiles.value[0].id
+  } catch (error) {
+    console.warn('[open-llm] refresh failed', error)
+  }
+}
+
+async function generateTextWithApi(prompt) {
+  if (!openLlmProfileId.value) {
+    throw new Error('请先到“API 配置”填写并选择文案改写 API')
+  }
+  const result = await call('openProviderModule', 'generate_text', {
+    profile_id: openLlmProfileId.value,
+    prompt,
+    max_tokens: Math.min(Math.max(Number(wordLimit.value || 200) * 3, 256), 2048),
+  })
+  const text = String(result?.text || '').trim()
+  if (!text) throw new Error('文案 API 没有返回文本')
+  return text
+}
+
+async function refreshOpenAvatarProfiles() {
+  try {
+    const list = await call('openProviderModule', 'list_profiles', { kind: 'avatar' })
+    openAvatarProfiles.value = list?.profiles || []
+    if (!openAvatarProfileId.value && openAvatarProfiles.value.length) {
+      openAvatarProfileId.value = openAvatarProfiles.value[0].id
+    }
+  } catch (error) { console.warn('[open-avatar] refresh failed', error) }
+}
+
 async function refreshHeygenProfiles() {
   try {
     const providerModule = isFakeE2E ? 'fakeHeygenModule' : 'heygenProviderModule'
     const status = await call(providerModule, 'get_status', {})
     heygenConfigured.value = !!status.configured
+    heygenWebsiteConnected.value = status.connection_mode === 'oauth'
     heygenKeyMasked.value = status.api_key_masked || ''
     const list = await call(providerModule, 'list_avatar_profiles', {})
     const profiles = list?.profiles || []
@@ -1343,8 +1674,12 @@ async function submitHeygenFromStep4() {
     message.warning('请先选一个 HeyGen 数字人(或去数字人页配置)')
     return
   }
-  if (isFakeE2E && !ttsAudio.value) {
-    message.warning('请先完成第 3 步声音生成，Fake 数字人必须使用该音频。')
+  if (!ttsAudio.value) {
+    message.warning('请先完成第 3 步声音生成。数字人必须使用这条音频驱动口型。')
+    return
+  }
+  if (!isFakeE2E && !heygenWebsiteConnected.value) {
+    message.warning('HeyGen 网页账号未连接。请点“连接 HeyGen 网页账号”完成 OAuth 登录后再提交。', 6)
     return
   }
   if (submittingAvatar.value) return
@@ -1401,6 +1736,46 @@ async function submitHeygenFromStep4() {
   }
 }
 
+async function submitOpenAvatarFromStep4() {
+  if (!scriptText.value.trim()) {
+    message.warning('请先准备第 2 步的改写文案')
+    return
+  }
+  if (!openAvatarProfileId.value) {
+    message.warning('请先选择开放数字人连接')
+    return
+  }
+  if (!ttsAudio.value) {
+    message.warning('请先完成第 3 步声音生成。数字人必须使用这条音频驱动口型。')
+    return
+  }
+  if (submittingAvatar.value) return
+  submittingAvatar.value = true
+  humanGenerating.value = true
+  try {
+    const profile = openAvatarProfiles.value.find(item => item.id === openAvatarProfileId.value)
+    const submit = await queueSubmit('digital_human_open', {
+      open_profile_id: openAvatarProfileId.value,
+      script_text: scriptText.value,
+      audio_file: ttsAudio.value,
+      aspect_ratio: profile?.aspect_ratio || '9:16',
+      title: (titleH1.value || profile?.name || '开放数字人') + ' - 口播',
+      output_dir: await getWorkTempDir(),
+    }, 'open_avatar', 0)
+    const taskId = submit.task_id
+    if (!taskId) throw new Error('提交失败：返回里没有 task_id')
+    heygenLastTaskId.value = taskId
+    syncWorkflow({ state: transitionOr(workflow.value.state, 'AVATAR_SUBMIT', STATES.AVATAR_QUEUED), avatar_task_id: taskId, avatar_video_path: '' })
+    message.success(`开放数字人任务已提交：${taskId}`)
+    maybeAdvance(4)
+    startAvatarPolling(taskId)
+  } catch (error) {
+    syncWorkflow({ state: STATES.FAILED, last_error: String(error.message || error) })
+    message.error('提交失败: ' + (error.message || '未知错误'))
+    humanGenerating.value = false
+  } finally { submittingAvatar.value = false }
+}
+
 function startAvatarPolling(taskId) {
   if (pollTimer) clearInterval(pollTimer)
   humanGenerating.value = true
@@ -1432,7 +1807,14 @@ function startAvatarPolling(taskId) {
         humanGenerating.value = false
         message.success(`数字人视频已生成: ${avatarVideo.value}`)
         message.info(`provider_job_id: ${avatarProviderJobId.value || 'n/a'}`)
-        if (mode.value === 'auto') await runAutoPipeline()
+        if (mode.value === 'auto') {
+          await runAutoPipeline()
+        } else {
+          // 手动模式也不能停在第 4 步：数字人成片后立刻进入剪辑，
+          // 并用驱动口型的第 3 步音频生成同时间轴字幕。
+          scrollToStep(5)
+          if (subtitleEnabled.value) await autoGenerateSubtitles()
+        }
       } else if (job.status === 'failed') {
         clearInterval(pollTimer); pollTimer = null
         humanGenerating.value = false
@@ -1492,6 +1874,10 @@ async function handleVisualAction() {
       return
     }
     await submitHeygenFromStep4()
+    return
+  }
+  if (visualMode.value === 'open_avatar') {
+    await submitOpenAvatarFromStep4()
     return
   }
   if (visualMode.value === 'video') {
@@ -1639,8 +2025,41 @@ function copyTaskId() {
   }
 }
 
+async function publishToDouyin() {
+  if (!finalVideo.value) {
+    message.warning('请先在第 5 步生成成片')
+    return
+  }
+  if (!titleH1.value.trim() || !description.value.trim()) {
+    await generatePublishCopy()
+    if (!titleH1.value.trim() || !description.value.trim()) return
+  }
+
+  publishing.value = true
+  try {
+    const topics = normalizeTopics(publishTopics.value)
+    publishTopics.value = topics
+    const publishText = [titleH1.value.trim(), '', description.value.trim(), topics].filter(Boolean).join('\n')
+    await navigator.clipboard.writeText(publishText)
+
+    // 抖音没有接入本项目的官方发布授权。这里完成可自动完成的准备动作，
+    // 并把最终上传确认留在用户已登录的抖音创作中心，绝不伪造“已发布”。
+    if (window.api?.shell?.showItemInFolder) await window.api.shell.showItemInFolder(finalVideo.value)
+    const uploadUrl = 'https://creator.douyin.com/creator-micro/content/upload'
+    if (window.api?.file?.openExternal) await window.api.file.openExternal(uploadUrl)
+    else window.open(uploadUrl, '_blank', 'noopener')
+    currentStep.value = 7
+    message.success('已复制标题、介绍和话题，并打开抖音创作中心；上传成片后在抖音确认发布。', 6)
+  } catch (error) {
+    message.error('打开抖音发布台失败: ' + (error.message || '未知错误'))
+  } finally {
+    publishing.value = false
+  }
+}
+
 function goVoiceClone() { router.push('/voice-clone') }
 function goDigitalHuman() { router.push('/digital-human') }
+function goOpenProviders() { router.push('/open-providers') }
 </script>
 
 <style scoped>
@@ -1900,6 +2319,10 @@ function goDigitalHuman() { router.push('/digital-human') }
   gap: 10px;
 }
 
+.rewrite-card .two-cols {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .three-cols {
   display: grid;
   grid-template-columns: 0.9fr 1fr 0.9fr;
@@ -2019,6 +2442,10 @@ function goDigitalHuman() { router.push('/digital-human') }
   width: calc(100% - 22px);
 }
 
+:global(.voice-select-dropdown) {
+  z-index: 3000 !important;
+}
+
 .human-preview {
   min-height: 170px;
 }
@@ -2105,14 +2532,26 @@ function goDigitalHuman() { router.push('/digital-human') }
 }
 
 .edit-layout {
-  height: calc(100% - 18px);
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(260px, 0.9fr);
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 292px);
   gap: 12px;
+  align-items: start;
+}
+
+.edit-card {
+  container-type: inline-size;
 }
 
 .edit-form {
   min-width: 0;
+}
+
+.edit-form .three-cols {
+  grid-template-columns: 1fr 1fr;
+}
+
+.edit-form .three-cols > :last-child {
+  grid-column: 1 / -1;
 }
 
 .toggle-row {
@@ -2138,23 +2577,27 @@ function goDigitalHuman() { router.push('/digital-human') }
 }
 
 .video-preview {
-  min-height: 330px;
+  width: 100%;
+  max-width: 292px;
+  aspect-ratio: 9 / 16;
+  justify-self: center;
   border: 1px dashed rgba(148, 163, 184, 0.42);
   border-radius: 8px;
   overflow: hidden;
+  background: #05070d;
 }
 
 .video-preview video {
+  display: block;
   width: 100%;
   height: 100%;
-  min-height: 330px;
   object-fit: contain;
   background: #05070d;
 }
 
 .video-empty {
   height: 100%;
-  min-height: 330px;
+  min-height: 390px;
   margin: 0;
 }
 
@@ -2193,6 +2636,10 @@ function goDigitalHuman() { router.push('/digital-human') }
   margin-top: 0;
 }
 
+.publish-options .publish-button {
+  grid-column: 1 / -1;
+}
+
 @media (max-width: 1180px) {
   .workflow-grid {
     grid-template-columns: 1fr;
@@ -2222,6 +2669,26 @@ function goDigitalHuman() { router.push('/digital-human') }
   .mode-switch {
     width: 100%;
     justify-content: center;
+  }
+}
+
+@media (max-width: 620px) {
+  .edit-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .video-preview {
+    width: min(100%, 292px);
+  }
+}
+
+@container (max-width: 680px) {
+  .edit-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .video-preview {
+    width: min(100%, 292px);
   }
 }
 </style>

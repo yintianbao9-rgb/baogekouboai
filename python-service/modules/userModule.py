@@ -24,10 +24,28 @@ from datetime import datetime, timedelta
 logger = logging.getLogger("userModule")
 
 # ─── 路径 ──────────────────────────────────────────
-DB_PATH = os.path.expanduser("~/Library/Application Support/qingyu-clone/qingyu.db")
+_DEFAULT_APP_DATA = os.path.expanduser(
+    "~/Library/Application Support/qingyu-clone"
+)
+APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
+DB_PATH = os.environ.get(
+    "QINGYU_MAIN_DB",
+    os.path.join(APP_DATA_DIR, "qingyu.db"),
+)
+
+
+def reset_db_path():
+    """测试和打包运行时可重新读取统一的数据目录。"""
+    global APP_DATA_DIR, DB_PATH
+    APP_DATA_DIR = os.environ.get("QINGYU_APP_DATA_DIR", _DEFAULT_APP_DATA)
+    DB_PATH = os.environ.get(
+        "QINGYU_MAIN_DB",
+        os.path.join(APP_DATA_DIR, "qingyu.db"),
+    )
 
 
 def _get_db():
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.execute("PRAGMA busy_timeout = 3000")
     return conn
@@ -75,9 +93,7 @@ def _verify_token(token: str) -> dict:
 
 def _get_secret() -> str:
     """应用内密钥（防止伪造 token）"""
-    key_path = os.path.expanduser(
-        "~/Library/Application Support/qingyu-clone/.auth_key"
-    )
+    key_path = os.path.join(APP_DATA_DIR, ".auth_key")
     if os.path.exists(key_path):
         return open(key_path).read().strip()
     secret = secrets.token_hex(32)

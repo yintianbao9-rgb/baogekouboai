@@ -25,6 +25,7 @@ R2-B PyInstaller onedir spec - 青羽 Python 服务打包配置
 import os
 from pathlib import Path
 import sys
+from PyInstaller.utils.hooks import collect_data_files
 
 PROJECT_ROOT = Path(os.environ.get("PROJECT_ROOT", Path(SPECPATH).resolve().parent.parent)).resolve()
 RUNTIME_OUTPUT = PROJECT_ROOT / ".build" / "python-runtime" / "qingyu-python-service"
@@ -38,7 +39,9 @@ a = Analysis(
         str(PROJECT_ROOT / "python-service" / "modules"),
     ],
     binaries=[],
-    datas=[],   # 业务模块不打包;运行时由 PYTHON_MODULES_DIR 加载
+    # faster-whisper 的 VAD ONNX 文件通过包资源路径加载；只收集该包的数据，
+    # 业务模块仍由 PYTHON_MODULES_DIR 从外置文件加载。
+    datas=collect_data_files("faster_whisper"),
     hiddenimports=[
         # server.py 里 importlib 间接用到
         "uvicorn",
@@ -58,10 +61,14 @@ a = Analysis(
         "videoParserModule",
         "videoComposeModule",
         "heygenProviderModule",
+        "openProviderModule",
         "fakeHeygenModule",
         "fakePipelineModule",
         "humanModule",
         "asrModule",
+        # asrModule 在函数内延迟导入，PyInstaller 需显式收集离线 ASR 引擎。
+        "faster_whisper",
+        "ctranslate2",
         "voiceCloneModule",
         "voiceV2Module",
         "volcengineDhModule",

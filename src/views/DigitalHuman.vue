@@ -2,7 +2,7 @@
   <div class="digital-human">
     <a-page-header
       title="数字人生成"
-      sub-title="HeyGen 商业主线 · 支持绑定自己的 Avatar / Voice"
+      sub-title="本机 HeyGen 网站账号 · 使用你的 Avatar / Voice"
     />
 
     <a-row :gutter="16" align="stretch">
@@ -19,27 +19,22 @@
             type="info"
             show-icon
             style="margin-bottom:12px"
-            message="尚未配置 HeyGen API Key"
-            description="在下方填写你自己的 HeyGen API Key（BYOK：平台不垫付，调用消耗走你自己的 HeyGen 账号）。"
+            message="尚未连接 HeyGen 网站账号"
+            description="连接后可读取你账号内的数字人和声音；不会使用网页 Cookie。"
           />
           <a-alert
             v-else
             type="success"
             show-icon
             style="margin-bottom:12px"
-            :message="`已连接 HeyGen · Key ${heygen.apiKeyMasked || '已保存'}`"
+            :message="heygen.connectionMode === 'oauth' ? '已连接 HeyGen 网站账号' : `已连接 HeyGen · Key ${heygen.apiKeyMasked || '已保存'}`"
           />
 
-          <label class="field-label">API Key</label>
-          <a-input-password
-            v-model:value="heygen.apiKeyInput"
-            placeholder="填入 HeyGen API Key"
-            :disabled="heygen.testing"
-          />
           <a-space style="margin-top:8px;width:100%" wrap>
-            <a-button :loading="heygen.saving" @click="saveHeygenKey">保存 Key</a-button>
+            <a-button :loading="heygen.connecting" type="primary" @click="connectHeygenWebsite">
+              {{ heygen.connectionMode === 'oauth' ? '检查连接' : '连接 HeyGen 网站账号' }}
+            </a-button>
             <a-button :loading="heygen.testing" @click="testHeygen">测试连接</a-button>
-            <a-button v-if="heygen.configured" danger @click="clearHeygenKey">清除</a-button>
           </a-space>
 
           <a-divider style="margin:12px 0">已保存的数字人</a-divider>
@@ -370,6 +365,8 @@ const isHeygen = computed(() => engine.value === 'heygen')
 
 const heygen = ref({
   configured: false,
+  connectionMode: '',
+  connecting: false,
   apiKeyMasked: '',
   apiKeyInput: '',
   saving: false,
@@ -502,6 +499,7 @@ async function refreshHeygenStatus() {
     if (r && r.success !== false) {
       const data = r.data || r
       heygen.value.configured = !!data.configured
+      heygen.value.connectionMode = data.connection_mode || ''
       heygen.value.apiKeyMasked = data.api_key_masked || ''
       if (Array.isArray(data.saved_profiles)) {
         heygen.value.profiles = data.saved_profiles
@@ -510,6 +508,23 @@ async function refreshHeygenStatus() {
   } catch (e) {
     console.warn('[heygen] status error', e)
   }
+}
+
+async function connectHeygenWebsite() {
+  heygen.value.connecting = true
+  try {
+    if (heygen.value.connectionMode !== 'oauth') {
+      const r = await call('heygenProviderModule', 'begin_oauth_login', {})
+      if (!r?.success) throw new Error(r?.error || '无法打开登录页')
+      message.info('已打开 HeyGen 网站。完成登录后，再点击“检查连接”。')
+    } else {
+      await refreshHeygenStatus()
+      message.success('HeyGen 网站账号连接正常')
+    }
+  } catch (e) {
+    message.error(e.message || '连接失败')
+  }
+  heygen.value.connecting = false
 }
 
 async function loadHeygenProfiles() {
@@ -632,7 +647,7 @@ async function deleteProfile(p) {
 
 async function loadAvatars() {
   if (!heygen.value.configured) {
-    message.warning('请先保存 API Key')
+    message.warning('请先连接 HeyGen 网站账号')
     return
   }
   heygen.value.listingAvatars = true
@@ -648,7 +663,7 @@ async function loadAvatars() {
 
 async function loadVoices() {
   if (!heygen.value.configured) {
-    message.warning('请先保存 API Key')
+    message.warning('请先连接 HeyGen 网站账号')
     return
   }
   heygen.value.listingVoices = true
@@ -664,6 +679,7 @@ async function loadVoices() {
 
 function applyAvatar(av) {
   heygen.value.avatarId = av.avatar_id
+  if (!heygen.value.voiceId && av.default_voice_id) heygen.value.voiceId = av.default_voice_id
   message.success(`已选 Avatar: ${av.name || av.avatar_id}`)
 }
 function applyVoice(v) {

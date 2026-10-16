@@ -268,6 +268,30 @@ def transcribe_file(file_path: str = ""):
         }
 
 
+def transcribe_subtitles_file(file_path: str = "", context: str = ""):
+    """Local audio/video -> low-memory, timestamped subtitles for composition."""
+    if not file_path or not os.path.exists(file_path):
+        raise FileNotFoundError(f"文件不存在: {file_path}")
+    with tempfile.TemporaryDirectory() as td:
+        audio = os.path.join(td, "subtitle_audio.wav")
+        r = subprocess.run(
+            [_FFMPEG_BIN, "-y", "-i", file_path, "-vn", "-ac", "1", "-ar", "16000", audio],
+            capture_output=True, text=True, timeout=120,
+        )
+        if r.returncode != 0:
+            raise RuntimeError(f"音频提取失败: {r.stderr[:200]}")
+        result = _load_asr_module().subtitleRecognition(audio, language="zh", context=context)
+        if not result or not result.get("segments"):
+            raise RuntimeError("字幕识别失败：未检测到带时间戳的语音")
+        return {
+            "text": result.get("text", ""),
+            "segments": result.get("segments", []),
+            "duration": result.get("duration", 0),
+            "engine": result.get("engine", "unknown"),
+            "purpose": "subtitle_alignment",
+        }
+
+
 def _parse_url(raw_url):
     """
     解析抖音分享链接，顺序尝试：

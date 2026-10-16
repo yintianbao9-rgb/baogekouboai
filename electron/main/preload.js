@@ -24,6 +24,10 @@ contextBridge.exposeInMainWorld('api', {
     openPath: (p) => ipcRenderer.invoke('file:open-path', p)
   },
 
+  resources: {
+    list: (type) => ipcRenderer.invoke('resources:list', type)
+  },
+
   // ─── 数据库 ───
   db: {
     init: (model) => ipcRenderer.invoke('db:init', { model }),
@@ -70,7 +74,10 @@ contextBridge.exposeInMainWorld('api', {
 
   // ─── 视频合成 ───
   videoComposition: {
-    compose: (config) => ipcRenderer.invoke('video-composition:compose', config),
+    compose: (config) => ipcRenderer.invoke(
+      'video-composition:compose',
+      JSON.parse(JSON.stringify(config || {}))
+    ),
     getBgmResources: () => ipcRenderer.invoke('video-composition:get-bgm-resources'),
     onProgress: (callback) => {
       const handler = (event, data) => callback(data)

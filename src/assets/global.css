@@ -32,7 +32,6 @@
   /* 兼容旧变量名 */
   --bg: var(--bg-primary);
   --bg-light: var(--bg-secondary);
-  --bg-card: var(--bg-card);
   --text: var(--text-primary);
 }
 
@@ -114,9 +113,20 @@ body {
   transition: border-color 0.2s;
 }
 textarea.ant-input { height: auto !important; resize: none; }
+.ant-input-affix-wrapper .ant-input {
+  height: auto !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
 .ant-input:focus, .ant-input-affix-wrapper-focused {
   border-color: var(--primary) !important;
   box-shadow: 0 0 0 2px rgba(147,51,234,0.15) !important;
+}
+.ant-input-affix-wrapper-focused .ant-input {
+  box-shadow: none !important;
 }
 .ant-input::placeholder { color: var(--text-muted) !important; }
 .ant-input-prefix { color: var(--text-muted) !important; margin-right: 6px !important; }
@@ -132,12 +142,36 @@ textarea.ant-input { height: auto !important; resize: none; }
 .ant-select-selection-item { color: var(--text-primary) !important; }
 .ant-select-dropdown {
   background: var(--bg-card) !important;
+  z-index: 3000 !important;
   border: 1px solid var(--border) !important;
   border-radius: 8px !important;
+  padding: 4px !important;
+  box-shadow: 0 18px 40px rgba(0,0,0,0.36) !important;
 }
-.ant-select-item { color: var(--text-secondary) !important; border-radius: 4px !important; font-size: 13px !important; }
-.ant-select-item-option-selected { background: rgba(147,51,234,0.15) !important; color: var(--primary-light) !important; }
-.ant-select-item-option-active { background: rgba(255,255,255,0.04) !important; }
+.ant-select-dropdown .ant-select-item {
+  min-height: 34px !important;
+  padding: 6px 12px !important;
+  color: var(--text-secondary) !important;
+  border-radius: 6px !important;
+  font-size: 13px !important;
+  background: transparent !important;
+}
+.ant-select-dropdown .ant-select-item-option-content {
+  color: inherit !important;
+}
+.ant-select-dropdown .ant-select-item-option-active:not(.ant-select-item-option-disabled) {
+  background: rgba(147,51,234,0.16) !important;
+  color: var(--text-primary) !important;
+}
+.ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background: rgba(147,51,234,0.24) !important;
+  color: #fff !important;
+  font-weight: 600 !important;
+}
+.ant-select-dropdown .ant-select-item-option-selected:not(.ant-select-item-option-disabled)
+  .ant-select-item-option-state {
+  color: var(--primary-light) !important;
+}
 
 /* Table */
 .ant-table { background: transparent !important; color: var(--text-primary) !important; font-size: 13px; }

@@ -291,20 +291,20 @@ function killAppProc(proc) {
 }
 
 // ── P0-1:Python PID 精确识别(lsof + 三签) ────────────
-// 不依赖命令字符串 grep;从 15888 LISTEN PID 反查 PPID + command。
+// 不依赖命令字符串 grep;从目标端口的 LISTEN PID 反查 PPID + command。
 // 同时校验:① PID ∈ LISTEN 集合 ② PPID === Electron 主进程 PID ③ command 包含 <appPath>/Contents/Resources/python-runtime/qingyu-python-service
-function locatePythonListener(appPid) {
+function locatePythonListener(appPid, port) {
   // 1) lsof LISTEN PID 集合
   let listenPids = []
   try {
-    const out = execSync('lsof -nP -iTCP:15888 -sTCP:LISTEN -F p', { encoding: 'utf-8' })
+    const out = execSync(`lsof -nP -iTCP:${port} -sTCP:LISTEN -F p`, { encoding: 'utf-8' })
     listenPids = out.split('\n')
       .map(l => l.match(/^p(\d+)$/))
       .filter(Boolean)
       .map(m => parseInt(m[1], 10))
   } catch { listenPids = [] }
   if (listenPids.length === 0) {
-    return { ok: false, error: '端口 15888 无 LISTEN 进程(lsof -sTCP:LISTEN 返回空)' }
+    return { ok: false, error: `端口 ${port} 无 LISTEN 进程(lsof -sTCP:LISTEN 返回空)` }
   }
   // 2) 对每个 LISTEN PID 取 PPID + command
   for (const pid of listenPids) {
@@ -331,8 +331,8 @@ function locatePythonListener(appPid) {
   return { ok: false, error: `LISTEN PIDs=[${listenPids.join(',')}] 均无法查询 ps` }
 }
 
-function assertPythonInApp(appPath, appPid) {
-  const loc = locatePythonListener(appPid)
+function assertPythonInApp(appPath, appPid, port) {
+  const loc = locatePythonListener(appPid, port)
   if (!loc.ok) return { ok: false, error: loc.error }
   // 校验 command 包含 .app 内的 bundled runtime
   const expected = path.join(appPath, 'Contents', 'Resources', 'python-runtime')
@@ -698,6 +698,7 @@ async function runSmokeStages(ctx, args) {
     env: {
       ...process.env,
       QINGYU_APP_USER_DATA: userData,
+      QINGYU_PYTHON_PORT: String(args.port),
       PATH: cleanPath,
       QINGYU_SMOKE_EVIDENCE_DIR: evidenceDir,
       QINGYU_SMOKE_RUN_ID: ctx.runId,
@@ -722,7 +723,7 @@ async function runSmokeStages(ctx, args) {
 
   // §2.5 Python PID 路径断言
   checkFailAfter('python')
-  const pyChk = assertPythonInApp(appPath, proc.pid)
+  const pyChk = assertPythonInApp(appPath, proc.pid, args.port)
   if (!pyChk.ok) {
     throw new SmokeStageError(EXIT.PYTHON_NOT_IN_APP, pyChk.error)
   }

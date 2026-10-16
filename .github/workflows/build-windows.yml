@@ -1,0 +1,37 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - windows-package-build
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install FFmpeg
+        run: choco install ffmpeg -y --no-progress
+      - name: Prepare bundled FFmpeg
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force .build\ffmpeg\bin | Out-Null
+          Copy-Item (Get-Command ffmpeg).Source .build\ffmpeg\bin\ffmpeg.exe
+          Copy-Item (Get-Command ffprobe).Source .build\ffmpeg\bin\ffprobe.exe
+      - name: Install Node dependencies
+        run: npm ci
+      - name: Build installer
+        run: npm run build:windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: baoge-windows-x64-installer
+          path: dist-electron/*windows-x64-setup.exe
+          if-no-files-found: error

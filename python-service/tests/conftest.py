@@ -30,7 +30,9 @@ if str(HERE.parent) not in sys.path:
 _DB_MODULES = [
     ("apiQueueModule", ["JOB_DB", "APP_DATA_DIR"]),
     ("pointsModule", ["DB_PATH", "APP_DATA_DIR"]),
+    ("userModule", ["DB_PATH", "APP_DATA_DIR"]),
     ("heygenProviderModule", ["PROVIDER_DB", "APP_DATA_DIR"]),
+    ("openProviderModule", ["PROVIDER_DB", "APP_DATA_DIR"]),
     ("fakeHeygenModule", ["APP_DATA_DIR"]),
     ("projectModule", ["PROJECT_DB", "APP_DATA_DIR"]),
 ]

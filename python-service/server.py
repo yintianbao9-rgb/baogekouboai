@@ -8,6 +8,7 @@ import os
 import json
 import argparse
 import logging
+import multiprocessing
 import traceback
 import importlib
 import shutil
@@ -33,6 +34,10 @@ logging.basicConfig(
     ],
 )
 logger = logging.getLogger("python-service")
+
+# PyInstaller 下 faster-whisper/onnxruntime 会创建 multiprocessing 子进程。
+# 没有这个兼容钩子时，子进程会把内部参数交给本服务的 argparse 并立即退出。
+multiprocessing.freeze_support()
 
 app = FastAPI(title="QingYu AI Service")
 

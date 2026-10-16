@@ -1,0 +1,18 @@
+{
+  "tested_at": "2026-07-09 17:58:28",
+  "audio": null,
+  "image": null,
+  "results": [
+    {
+      "provider": "heygen",
+      "success": true,
+      "elapsed_sec": 0,
+      "size_kb": 0,
+      "video_duration_sec": 0,
+      "output": null,
+      "error": null,
+      "configured": true,
+      "profile_count": 0
+    }
+  ]
+}

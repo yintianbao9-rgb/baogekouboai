@@ -129,8 +129,7 @@ export async function call(moduleName, functionName, params = {}) {
 export async function queueSubmit(feature, params, primaryEngine = '', costPoints = 0) {
   if (isElectron()) {
     const r = await window.api.queue.submit(feature, params, primaryEngine, costPoints)
-    if (!r?.success) throw new BackendError(String(r?.error || '提交失败'))
-    return r
+    return unwrap(r)
   }
   const resp = await axios.post(`${PYTHON_BASE}/queue/submit`, {
     feature, params, primary_engine: primaryEngine, cost_points: costPoints,
@@ -141,7 +140,7 @@ export async function queueSubmit(feature, params, primaryEngine = '', costPoint
 export async function queueStatus(taskId) {
   if (isElectron()) {
     const r = await window.api.queue.status(taskId)
-    return r || null
+    return r ? unwrap(r) : null
   }
   const resp = await axios.get(`${PYTHON_BASE}/queue/status/${encodeURIComponent(taskId)}`, {
     timeout: 15_000,
@@ -151,7 +150,7 @@ export async function queueStatus(taskId) {
 
 export async function queueList(userId = null, limit = 50) {
   if (isElectron()) {
-    return window.api.queue.list(userId, limit)
+    return unwrap(await window.api.queue.list(userId, limit))
   }
   const resp = await axios.get(`${PYTHON_BASE}/queue/list`, {
     params: { user_id: userId, limit },

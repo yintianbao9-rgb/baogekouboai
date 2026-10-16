@@ -203,6 +203,7 @@ const ttsDuration = ref(0)
 
 // 字幕
 const subtitles = ref([])
+const subtitleSource = ref('')
 const asrRunning = ref(false)
 const bgmFile = ref(null)
 const bgmList = ref([])
@@ -296,30 +297,61 @@ async function runTTS() {
 }
 
 // 字幕
-function autoGenerateSubtitles() {
-  if (!scriptText.value) return
+async function autoGenerateSubtitles() {
+  const speechFile = getComposeAudioFile()
+  if (!speechFile) {
+    message.warning('请先准备配音或数字人视频，再按真实音频提取字幕')
+    return false
+  }
   asrRunning.value = true
-  // 按标点拆句子
-  const text = scriptText.value.replace(/\n/g, ' ')
-  const sentences = text.split(/[，。！？,\.!\?~～、\n]+/).filter(s => s.trim())
-  const totalLen = text.length
-  const totalDur = ttsDuration.value || totalLen * 0.25
-  const charsPerSec = totalLen / totalDur
+  try {
+    const data = await window.api.python.call('videoParserModule', 'transcribe_subtitles_file', { file_path: speechFile, context: scriptText.value.slice(0, 500) })
+    const timed = subtitlesFromAsrSegments(data?.segments || data?.data?.segments || [])
+    if (!timed.length) throw new Error('未获得带时间戳的字幕')
+    subtitles.value = timed
+    subtitleSource.value = speechFile
+    message.success(`已按真实配音生成 ${timed.length} 条字幕`)
+    return true
+  } catch (error) {
+    message.error(`字幕提取失败：${error.message || '本地 ASR 未返回时间轴'}`)
+    return false
+  } finally {
+    asrRunning.value = false
+  }
+}
 
-  let t = 0
-  subtitles.value = sentences.map((s, i) => {
-    const dur = s.length / charsPerSec
-    const sub = { index: i, start: parseFloat(t.toFixed(1)), end: parseFloat((t + dur).toFixed(1)), text: s.trim() }
-    t += dur
-    return sub
-  })
-  asrRunning.value = false
-  message.success(`拆分 ${subtitles.value.length} 条字幕`)
+function getComposeAudioFile() {
+  if (!noAvatar.value && avatarVideo.value) return avatarVideo.value
+  return ttsAudio.value
+}
+
+function subtitlesFromAsrSegments(segments) {
+  const words = (segments || []).flatMap(segment => segment.words || []).filter(word => word?.word && Number.isFinite(Number(word.start)) && Number.isFinite(Number(word.end)))
+  if (!words.length) return (segments || []).map((segment, index) => ({
+    index, start: Number(segment.start || 0), end: Number(segment.end || 0), text: String(segment.text || '').trim()
+  })).filter(item => item.text && item.end > item.start)
+  const result = []
+  let chunk = []
+  const flush = () => {
+    if (!chunk.length) return
+    const text = chunk.map(item => String(item.word).trim()).join('').trim()
+    if (text) result.push({ index: result.length, start: Number(Number(chunk[0].start).toFixed(2)), end: Number(Number(chunk[chunk.length - 1].end).toFixed(2)), text })
+    chunk = []
+  }
+  for (const word of words) {
+    chunk.push(word)
+    const text = chunk.map(item => String(item.word).trim()).join('')
+    if (/[，。！？,.!?；;]$/.test(String(word.word)) || text.length >= 15 || Number(word.end) - Number(chunk[0].start) >= 3.8) flush()
+  }
+  flush()
+  return result.filter(item => item.end > item.start)
 }
 
 // 合成视频
 async function composeVideo() {
-  if (!ttsAudio.value) { message.warn('请先生成配音'); return }
+  const speechFile = getComposeAudioFile()
+  if (!speechFile) { message.warn('请先生成配音或选择带原声的数字人视频'); return }
+  if ((!subtitles.value.length || subtitleSource.value !== speechFile) && !(await autoGenerateSubtitles())) return
   composing.value = true
   composeProgress.value = 10
 
@@ -359,13 +391,15 @@ async function composeVideo() {
 
     const result = await window.api.videoComposition.compose({
       template: null,
-      subtitles: subtitles.value,
-      audioFile: ttsAudio.value,
+      subtitles: toPlainSubtitles(subtitles.value),
+      audioFile: String(speechFile),
       videoFile: videoFile || null,
       bgmFile: bgmFile.value,
-      titleH1: titleH1.value,
-      titleH2: titleH2.value,
-      outputFile: outPath
+      // 标题用于发布元数据，不默认烧录到人物画面。
+      titleH1: '',
+      titleH2: '',
+      burnTitle: false,
+      outputFile: String(outPath || '')
     })
 
     unsubscribe()
@@ -386,6 +420,15 @@ async function composeVideo() {
   } finally {
     composing.value = false
   }
+}
+
+function toPlainSubtitles(items) {
+  return (items || []).map((item, index) => ({
+    index: Number.isFinite(Number(item?.index)) ? Number(item.index) : index,
+    start: Number(item?.start || 0),
+    end: Number(item?.end || 0),
+    text: String(item?.text || '')
+  }))
 }
 
 function openVideo() {

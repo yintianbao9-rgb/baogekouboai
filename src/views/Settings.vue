@@ -87,6 +87,64 @@
         </a-form>
       </a-card>
 
+      <!-- 抖音登录态 -->
+      <a-card class="svc-card wide" size="small">
+        <template #title>🍪 抖音 Cookie（异常兜底）</template>
+        <a-alert
+          type="info"
+          show-icon
+          class="cookie-alert"
+          message="多数公开视频会优先走无 Cookie 解析；只有平台拦截或私密/登录态内容时，才需要配置 Cookie。"
+        />
+        <a-alert
+          type="warning"
+          show-icon
+          class="cookie-alert"
+          message="只导入你自己账号的登录态。Cookie 等同临时登录凭证，别外发给别人。"
+        />
+        <a-form layout="vertical" size="small">
+          <a-form-item label="Cookie 来源">
+            <a-radio-group v-model:value="douyinCookieMode" button-style="solid" size="small">
+              <a-radio-button value="browser">自动读取浏览器</a-radio-button>
+              <a-radio-button value="manual">手动粘贴</a-radio-button>
+              <a-radio-button value="none">关闭</a-radio-button>
+            </a-radio-group>
+          </a-form-item>
+          <template v-if="douyinCookieMode === 'browser'">
+            <a-form-item label="浏览器">
+              <a-select v-model:value="douyinCookieBrowser">
+                <a-select-option value="auto">自动尝试 Chrome / Edge / Safari / Firefox</a-select-option>
+                <a-select-option value="chrome">Chrome</a-select-option>
+                <a-select-option value="edge">Microsoft Edge</a-select-option>
+                <a-select-option value="safari">Safari</a-select-option>
+                <a-select-option value="firefox">Firefox</a-select-option>
+                <a-select-option value="chromium">Chromium</a-select-option>
+              </a-select>
+            </a-form-item>
+            <a-form-item label="浏览器 Profile（可选）">
+              <a-input v-model:value="douyinCookieProfile" placeholder="例如：Default / Profile 1；不懂就留空" />
+            </a-form-item>
+          </template>
+          <template v-if="douyinCookieMode === 'manual'">
+            <a-form-item label="Cookie">
+              <a-textarea
+                v-model:value="douyinCookieRaw"
+                :rows="3"
+                placeholder="从已登录抖音网页版请求里复制 Cookie；本地加密能力完善前，不建议填别人的账号"
+              />
+            </a-form-item>
+          </template>
+          <div class="status-line">
+            <span class="status-label">当前：</span>
+            <a-tag :color="douyinCookieMode === 'none' ? 'default' : 'processing'">{{ douyinCookieStatusText }}</a-tag>
+          </div>
+          <a-space>
+            <a-button type="primary" size="small" @click="saveDouyinCookie">保存</a-button>
+            <a-button size="small" @click="refreshDouyinCookieStatus" :loading="checkingDouyinCookie">检查状态</a-button>
+          </a-space>
+        </a-form>
+      </a-card>
+
       <!-- InfiniteTalk（本地 GPU，开源免费） -->
       <a-card class="svc-card" size="small">
         <template #title>🤖 InfiniteTalk（开源数字人）</template>
@@ -199,6 +257,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { getAuthenticatedUser } from '../services/authSession'
 import { message } from 'ant-design-vue'
 
 const minimaxKey = ref('')
@@ -220,6 +279,13 @@ const testingHuoshan = ref(false)
 const aliyunKey = ref('')
 const aliyunScenarios = ref(['s2v', 'asr'])
 const testingAliyun = ref(false)
+
+const douyinCookieMode = ref('browser')
+const douyinCookieBrowser = ref('auto')
+const douyinCookieProfile = ref('')
+const douyinCookieRaw = ref('')
+const douyinCookieStatusText = ref('未检查')
+const checkingDouyinCookie = ref(false)
 
 const itGpuOk = ref(false)
 const itVram = ref(0)
@@ -248,14 +314,20 @@ onMounted(async () => {
     llmModel.value = cfg.llm_model || ''
     huoshanKey.value = cfg.huoshan_api_key || ''
     aliyunKey.value = cfg.aliyun_api_key || ''
+    douyinCookieMode.value = cfg.douyin_cookie_mode || 'browser'
+    douyinCookieBrowser.value = cfg.douyin_cookie_browser || 'auto'
+    douyinCookieProfile.value = cfg.douyin_cookie_profile || ''
+    douyinCookieRaw.value = cfg.douyin_cookie_raw || ''
+    await refreshDouyinCookieStatus()
     await refreshStatus()
     // 检查 VIP 状态
     try {
       const profile = await window.api.user.getProfile()
-      if (profile.success && profile.data?.user) {
-        isVip.value = profile.data.user.is_vip
-        if (profile.data.user.vip_expire_at) {
-          const diff = new Date(profile.data.user.vip_expire_at) - new Date()
+      const user = getAuthenticatedUser(profile)
+      if (user) {
+        isVip.value = user.is_vip
+        if (user.vip_expire_at) {
+          const diff = new Date(user.vip_expire_at) - new Date()
           vipDays.value = Math.max(0, Math.floor(diff / 86400000))
         }
       }
@@ -370,6 +442,37 @@ async function testAliyun() {
   testingAliyun.value = false
 }
 
+async function saveDouyinCookie() {
+  await window.api.config.updateCategory('douyin', {
+    douyin_cookie_mode: douyinCookieMode.value,
+    douyin_cookie_browser: douyinCookieBrowser.value,
+    douyin_cookie_profile: douyinCookieProfile.value,
+    douyin_cookie_raw: douyinCookieMode.value === 'manual' ? douyinCookieRaw.value : douyinCookieRaw.value,
+  })
+  message.success('抖音 Cookie 配置已保存')
+  await refreshDouyinCookieStatus()
+}
+
+async function refreshDouyinCookieStatus() {
+  checkingDouyinCookie.value = true
+  try {
+    const r = await window.api.python.call('videoParserModule', 'get_douyin_cookie_status', {})
+    const data = r?.data || r || {}
+    if (r?.success === false) {
+      douyinCookieStatusText.value = r.error || '检查失败'
+      message.error(r.error || '检查失败')
+    } else {
+      douyinCookieStatusText.value = data.message || '已检查'
+      if (data.mode && data.mode !== douyinCookieMode.value) douyinCookieMode.value = data.mode
+      if (data.browser && data.browser !== douyinCookieBrowser.value) douyinCookieBrowser.value = data.browser
+      if (typeof data.profile === 'string') douyinCookieProfile.value = data.profile
+    }
+  } catch (e) {
+    douyinCookieStatusText.value = e.message || '检查失败'
+  }
+  checkingDouyinCookie.value = false
+}
+
 const volcAk = ref('')
 const volcSk = ref('')
 const testingVolc = ref(false)
@@ -434,7 +537,13 @@ onMounted(async () => {
 .svc-card :deep(.ant-card-head) { min-height: 40px !important; padding: 0 16px !important; }
 .svc-card :deep(.ant-card-head-title) { font-size: 13px !important; }
 .svc-card :deep(.ant-card-body) { padding: 12px 16px !important; }
+.svc-card.wide { grid-column: span 2; }
+.cookie-alert { margin-bottom: 10px; }
 
 .status-line { margin-bottom: 6px; }
 .status-label { color: var(--text-secondary); font-size: 12px; margin-right: 4px; }
+
+@media (max-width: 760px) {
+  .svc-card.wide { grid-column: span 1; }
+}
 </style>

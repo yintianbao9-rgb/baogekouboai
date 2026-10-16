@@ -1,9 +1,10 @@
 <template>
   <!-- 登录页独立渲染 -->
-  <router-view v-if="!isLoggedIn" @login-success="onLoginSuccess" />
+  <div v-if="!authChecked" class="app-boot" aria-label="正在检查登录状态" />
+  <router-view v-else-if="!isLoggedIn" @login-success="onLoginSuccess" />
 
   <!-- 主应用 -->
-  <div v-else class="app-shell">
+  <div v-else class="app-shell" :class="{ 'macos-titlebar': isMacOS }">
     <!-- 顶部标题栏 -->
     <header class="app-header">
       <div class="header-left">
@@ -13,7 +14,7 @@
         </div>
       </div>
 
-      <div class="header-center">
+      <div v-if="!LOCAL_ONLY_MODE" class="header-center">
         <!-- 积分余额 -->
         <div class="points-indicator" @click="goAccount" :class="{ low: pointsBalance > 0 && pointsBalance < 10 }">
           <DollarOutlined class="points-icon" />
@@ -31,15 +32,18 @@
           </div>
           <template #overlay>
             <a-menu>
-              <a-menu-item key="account" @click="goAccount">
+              <a-menu-item v-if="!LOCAL_ONLY_MODE" key="account" @click="goAccount">
                 <UserOutlined /> 账号设置
               </a-menu-item>
               <a-menu-item key="settings" @click="goSettings">
                 <SettingOutlined /> 系统设置
               </a-menu-item>
-              <a-menu-divider />
-              <a-menu-item key="logout" @click="handleLogout" danger>
+              <a-menu-divider v-if="!LOCAL_ONLY_MODE" />
+              <a-menu-item v-if="!LOCAL_ONLY_MODE" key="logout" @click="handleLogout" danger>
                 <LogoutOutlined /> 退出登录
+              </a-menu-item>
+              <a-menu-item v-else key="close" @click="close">
+                关闭应用
               </a-menu-item>
             </a-menu>
           </template>
@@ -75,6 +79,7 @@
         <!-- 底部固定 -->
         <div class="nav-bottom">
           <div
+            v-if="!LOCAL_ONLY_MODE"
             class="nav-item"
             :class="{ active: currentRoute === '/settings' }"
             @click="goSettings"
@@ -112,14 +117,19 @@ import {
   CrownOutlined, DownOutlined, UserOutlined, SettingOutlined, LogoutOutlined,
   DollarOutlined,
   HomeOutlined, VideoCameraOutlined, AudioOutlined, RobotOutlined,
-  FolderOutlined, PlaySquareOutlined, ThunderboltOutlined
+  FolderOutlined, PlaySquareOutlined, ThunderboltOutlined, ApiOutlined
 } from '@ant-design/icons-vue'
 import { Modal, message } from 'ant-design-vue'
+import { getAuthenticatedUser } from './services/authSession'
+import { LOCAL_DESKTOP_USER, LOCAL_ONLY_MODE } from './config/runtimeMode'
 
 const router = useRouter()
 const route = useRoute()
 
 const isLoggedIn = ref(false)
+const authChecked = ref(false)
+// Electron uses native traffic-light buttons on macOS; reserve their title-bar area.
+const isMacOS = /Macintosh|Mac OS X/.test(navigator.userAgent)
 const user = ref({ id: '', email: '', username: '', is_vip: false, vip_expire_at: null })
 const pointsBalance = ref(0)
 
@@ -129,6 +139,7 @@ const navItems = [
   { path: '/', label: '创作台', icon: HomeOutlined },
   { path: '/digital-human', label: '数字人', icon: RobotOutlined },
   { path: '/voice-clone', label: '声音克隆', icon: AudioOutlined },
+  { path: '/open-providers', label: '开放接口', icon: ApiOutlined },
   { path: '/video-compose', label: '视频合成', icon: PlaySquareOutlined },
   { path: '/material', label: '素材管理', icon: FolderOutlined },
   { path: '/task', label: '任务中心', icon: ThunderboltOutlined },
@@ -145,34 +156,54 @@ const avatarLetter = computed(() => {
 onMounted(checkLogin)
 
 async function checkLogin() {
+  if (LOCAL_ONLY_MODE) {
+    user.value = LOCAL_DESKTOP_USER
+    isLoggedIn.value = true
+    authChecked.value = true
+    document.documentElement.dataset.qingyuAuthState = 'local'
+    if (route.path === '/login') router.replace('/')
+    return
+  }
   if (import.meta.env.DEV && !window.api) {
     user.value = { id: 'dev-preview', email: 'preview@local.dev', username: '预览用户', is_vip: true }
     pointsBalance.value = 9999
     isLoggedIn.value = true
+    authChecked.value = true
+    document.documentElement.dataset.qingyuAuthState = 'authenticated'
     if (route.path === '/login') router.replace('/')
     return
   }
 
   try {
     const r = await window.api.user.getProfile()
-    isLoggedIn.value = !!(r.success && r.data?.user)
-    if (isLoggedIn.value) {
-      user.value = r.data.user
+    const authenticatedUser = getAuthenticatedUser(r)
+    isLoggedIn.value = !!authenticatedUser
+    if (authenticatedUser) {
+      user.value = authenticatedUser
       // 检查是否首次使用（从未看过引导）
       const seenGuide = await window.api.config.get('seen_guide')
       if (!seenGuide) {
         showGuide.value = true
         await window.api.config.set('seen_guide', 'true')
       }
+    } else {
+      await window.api.user.logout()
+      if (route.path !== '/login') router.replace('/login')
     }
   } catch {
     isLoggedIn.value = false
+    if (route.path !== '/login') router.replace('/login')
+  } finally {
+    authChecked.value = true
+    document.documentElement.dataset.qingyuAuthState = isLoggedIn.value ? 'authenticated' : 'login'
   }
 }
 
 function onLoginSuccess(userData) {
   user.value = userData
   isLoggedIn.value = true
+  authChecked.value = true
+  document.documentElement.dataset.qingyuAuthState = 'authenticated'
   router.push('/')
   loadPoints()
 }
@@ -194,6 +225,7 @@ async function handleLogout() {
     onOk: async () => {
       await window.api.user.logout()
       isLoggedIn.value = false
+      document.documentElement.dataset.qingyuAuthState = 'login'
       user.value = {}
       pointsBalance.value = 0
       router.push('/login')
@@ -238,6 +270,11 @@ body {
   background: var(--bg-primary);
 }
 
+.app-boot {
+  height: 100vh;
+  background: var(--bg-primary);
+}
+
 /* ─── Header ─────────────────────────────── */
 .app-header {
   height: var(--header-h);
@@ -249,6 +286,11 @@ body {
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
   flex-shrink: 0;
+}
+
+/* `hiddenInset` leaves the macOS traffic lights over web content. */
+.macos-titlebar .app-header {
+  padding-left: 86px;
 }
 
 .header-left, .header-center, .header-right {

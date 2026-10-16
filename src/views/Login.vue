@@ -109,6 +109,7 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
+import { getAuthenticatedUser } from '../services/authSession'
 import { message } from 'ant-design-vue'
 import { MailOutlined, LockOutlined, UserOutlined, GiftOutlined } from '@ant-design/icons-vue'
 
@@ -135,7 +136,7 @@ const emailRules = [
 onMounted(async () => {
   try {
     const profile = await window.api.user.getProfile()
-    if (profile.success && profile.data?.user) {
+    if (getAuthenticatedUser(profile)) {
       isLoggedIn.value = true
     }
   } catch {}
@@ -200,8 +201,9 @@ async function handleActivate() {
       activateCode.value = ''
       // 刷新登录状态
       const profile = await window.api.user.getProfile()
-      if (profile.success) {
-        emit('login-success', profile.data.user)
+      const user = getAuthenticatedUser(profile)
+      if (user) {
+        emit('login-success', user)
       }
     } else {
       message.error(r.data?.error || '激活失败')

@@ -201,6 +201,7 @@
 
 <script setup>
 import { ref, reactive, onMounted } from 'vue'
+import { getAuthenticatedUser } from '../services/authSession'
 import { message, Modal } from 'ant-design-vue'
 import { DollarOutlined } from '@ant-design/icons-vue'
 
@@ -281,8 +282,9 @@ async function loadHistory() {
 async function loadProfile() {
   try {
     const r = await window.api.user.getProfile()
-    if (r.success && r.data?.user) {
-      Object.assign(profile, r.data.user)
+    const user = getAuthenticatedUser(r)
+    if (user) {
+      Object.assign(profile, user)
       editForm.username = profile.username || ''
     }
   } catch {}

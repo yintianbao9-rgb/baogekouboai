@@ -12,7 +12,7 @@ HeyGen Provider — 商业主线数字人。
 注意：
   - API Key 不能写入 provider_usage_logs（仅写 masked key）
   - 前端展示时只能返回 masked key，例如 "sk-****abcd"
-  - 第一版只走「文本 + avatar_id + voice_id」驱动；上传音频 v2 再加
+  - 数字人必须由第 3 步实际生成的音频驱动；不得回退为文本 TTS
   - HeyGen 失败不静默切换其他引擎，让用户处理 Key / Avatar / Voice / 余额
 """
 from __future__ import annotations
@@ -20,7 +20,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sqlite3
+import subprocess
 import time
 import uuid
 from typing import Any
@@ -130,6 +132,121 @@ def _mask_key(api_key: str) -> str:
     return f"{api_key[:3]}****{api_key[-4:]}"
 
 
+def _heygen_cli() -> str | None:
+    """Locate the official HeyGen CLI installed for the current macOS user."""
+    candidates = [
+        os.environ.get("HEYGEN_CLI_PATH", ""),
+        shutil.which("heygen") or "",
+        os.path.expanduser("~/.local/bin/heygen"),
+    ]
+    return next((path for path in candidates if path and os.path.isfile(path) and os.access(path, os.X_OK)), None)
+
+
+def _cli_json(args: list[str], timeout: int = 30) -> dict:
+    """Run the official CLI without exposing credentials in logs or arguments."""
+    cli = _heygen_cli()
+    if not cli:
+        raise RuntimeError("未安装 HeyGen CLI，请先执行 heygen auth login --oauth")
+    try:
+        result = subprocess.run(
+            [cli, *args], text=True, capture_output=True, timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError("HeyGen 请求超时") from e
+
+    raw = (result.stdout or "").strip()
+    try:
+        payload = json.loads(raw or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    if result.returncode != 0 or payload.get("error"):
+        error_data = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+        detail = error_data.get("message") or (result.stderr or raw) or "未知错误"
+        raise RuntimeError(f"HeyGen CLI: {detail.strip()[:500]}")
+    return payload
+
+
+def _cli_connection() -> dict | None:
+    """Return CLI account metadata when OAuth/API-key credentials are actually valid."""
+    if not _heygen_cli():
+        return None
+    try:
+        return _cli_json(["auth", "status"], timeout=15)
+    except RuntimeError:
+        return None
+
+
+def _cli_upload_audio_asset(audio_file: str) -> str:
+    """Upload the locally generated narration through the official HeyGen CLI."""
+    if not audio_file or not os.path.isfile(audio_file):
+        raise RuntimeError("第 3 步生成的音频文件不存在，请重新生成声音")
+    if os.path.getsize(audio_file) > 32 * 1024 * 1024:
+        raise RuntimeError("第 3 步音频超过 HeyGen 32MB 上传限制，请缩短文案或压缩音频")
+    payload = _cli_json(["asset", "create", "--file", audio_file], timeout=180)
+    asset_id = _nested_value(payload, "asset_id", "id")
+    if not asset_id:
+        raise RuntimeError("HeyGen 音频上传完成但未返回 asset_id")
+    return str(asset_id)
+
+
+def _nested_value(payload: dict, *keys: str) -> Any:
+    """Find common CLI response fields without coupling the UI to one envelope shape."""
+    pending: list[Any] = [payload]
+    while pending:
+        node = pending.pop(0)
+        if isinstance(node, dict):
+            for key in keys:
+                if node.get(key) not in (None, ""):
+                    return node[key]
+            pending.extend(v for v in node.values() if isinstance(v, (dict, list)))
+        elif isinstance(node, list):
+            pending.extend(node)
+    return ""
+
+
+def _cli_avatars() -> dict:
+    # A group is only an identity container. Video creation requires a ready
+    # look id, so list looks directly instead of exposing unusable group ids.
+    payload = _cli_json(["avatar", "looks", "list", "--ownership", "private", "--limit", "50"], timeout=30)
+    looks = _nested_value(payload, "looks", "avatar_looks", "items", "data")
+    if isinstance(looks, dict):
+        looks = _nested_value(looks, "looks", "avatar_looks", "items")
+    avatars = []
+    for look in looks if isinstance(looks, list) else []:
+        avatar_id = look.get("id") or look.get("avatar_id") or look.get("look_id") or ""
+        if not avatar_id or look.get("status") not in (None, "completed", "ready"):
+            continue
+        avatars.append({
+            "avatar_id": avatar_id,
+            "name": look.get("name") or avatar_id,
+            "preview_url": look.get("preview_image_url") or look.get("preview_url") or "",
+            "gender": look.get("gender") or "",
+            "default_voice_id": look.get("default_voice_id") or "",
+            "type": "user",
+        })
+    return {"success": True, "avatars": avatars, "count": len(avatars), "connection_mode": "oauth"}
+
+
+def _cli_voices() -> dict:
+    payload = _cli_json(["voice", "list", "--type", "private", "--limit", "100"], timeout=30)
+    voices_raw = _nested_value(payload, "voices", "items", "data")
+    if isinstance(voices_raw, dict):
+        voices_raw = _nested_value(voices_raw, "voices", "items")
+    voices = [
+        {
+            "voice_id": voice.get("voice_id") or voice.get("id") or "",
+            "name": voice.get("name") or voice.get("display_name") or "",
+            "language": voice.get("language") or voice.get("locale") or "",
+            "gender": voice.get("gender") or "",
+            "preview_url": voice.get("preview_audio_url") or voice.get("preview_audio") or voice.get("preview_url") or "",
+            "type": "user",
+        }
+        for voice in (voices_raw if isinstance(voices_raw, list) else [])
+        if voice.get("voice_id") or voice.get("id")
+    ]
+    return {"success": True, "voices": voices, "count": len(voices), "connection_mode": "oauth"}
+
+
 def _http_json(
     url: str,
     api_key: str,
@@ -192,6 +309,20 @@ def get_status(user_id: str | None = None) -> dict:
     """检查 HeyGen 配置是否完整，不直接暴露 API Key。"""
     if not user_id:
         user_id = ""
+
+    # Local-first path: browser OAuth stored by the official CLI takes priority.
+    cli_status = _cli_connection()
+    if cli_status is not None:
+        profiles = list_avatar_profiles(user_id).get("profiles", [])
+        return {
+            "success": True,
+            "configured": True,
+            "connection_mode": "oauth",
+            "api_key_masked": "网站账号已连接",
+            "account_name": "HeyGen 网站账号",
+            "saved_profiles": profiles,
+            "message": "已连接 HeyGen 网站账号",
+        }
 
     masked = _resolve_api_key(user_id)
     if not masked:
@@ -292,6 +423,11 @@ def list_avatars(user_id: str | None = None) -> dict:
     """调用 HeyGen API 拉取 avatar 列表。"""
     if not user_id:
         user_id = ""
+    if _cli_connection() is not None:
+        try:
+            return _cli_avatars()
+        except RuntimeError as e:
+            return {"success": False, "error": str(e), "avatars": []}
     try:
         acct = _account_full(user_id)
     except RuntimeError as e:
@@ -334,6 +470,11 @@ def list_voices(user_id: str | None = None) -> dict:
     """调用 HeyGen API 拉取 voice 列表。"""
     if not user_id:
         user_id = ""
+    if _cli_connection() is not None:
+        try:
+            return _cli_voices()
+        except RuntimeError as e:
+            return {"success": False, "error": str(e), "voices": []}
     try:
         acct = _account_full(user_id)
     except RuntimeError as e:
@@ -529,66 +670,51 @@ def submit_video(
 ) -> dict:
     """提交 HeyGen 视频生成任务，返回 provider_job_id。
 
-    第一版只支持「文本 + avatar_id + voice_id」驱动。audio_file 参数保留
-    但实际不用，后续版本会切到 audio_input 模式。
+    只支持本机第 3 步生成的音频驱动。提交 body 使用 audio_asset_id，
+    与 script / voice_id 互斥，保证口型、音频和后续字幕来自同一条音频。
     """
     if not user_id:
         user_id = ""
-    try:
-        acct = _account_full(user_id)
-    except RuntimeError as e:
-        return {"success": False, "error": str(e)}
 
     if not avatar_id:
         return {"success": False, "error": "avatar_id 必填"}
-    if not voice_id:
-        return {"success": False, "error": "voice_id 必填"}
-    if not script_text:
-        return {"success": False, "error": "script_text 必填"}
+    if not audio_file or not os.path.isfile(audio_file):
+        return {"success": False, "error": "请先在第 3 步生成声音；HeyGen 不会改用文本或默认音色"}
 
-    body = {
-        "type": "avatar",
-        "avatar_id": avatar_id,
-        "script": script_text[:5000],
-        "voice_id": voice_id,
-        "resolution": "720p",
-        "aspect_ratio": aspect_ratio,
-        "background": {"value": "#0a0a0a"},
-        "output_format": "mp4",
-    }
-    if title:
-        body["title"] = str(title)[:120]
+    # OAuth flow uses the official CLI and deliberately waits for a terminal
+    # result, so the local queue never needs browser cookies or a raw API key.
+    if _cli_connection() is not None:
+        body = {"type": "avatar", "avatar_id": avatar_id}
+        try:
+            audio_asset_id = _cli_upload_audio_asset(audio_file)
+            body = {
+                "type": "avatar",
+                "avatar_id": avatar_id,
+                "audio_asset_id": audio_asset_id,
+                "resolution": "720p",
+                "aspect_ratio": aspect_ratio,
+                "background": {"type": "color", "value": "#0a0a0a"},
+                "output_format": "mp4",
+            }
+            if title:
+                body["title"] = str(title)[:120]
+            payload = _cli_json(
+                ["video", "create", "--data", json.dumps(body, ensure_ascii=False), "--wait", "--timeout", "30m"],
+                timeout=1860,
+            )
+        except RuntimeError as e:
+            _log_usage(user_id, "", "", "failed", body, {"error": str(e)})
+            return {"success": False, "error": str(e)}
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        video_url = _nested_value(data, "captioned_video_url", "video_url", "url")
+        provider_job_id = _nested_value(data, "video_id", "id") or f"cli_{int(time.time())}"
+        if not video_url:
+            _log_usage(user_id, provider_job_id, "", "failed", body, payload)
+            return {"success": False, "error": "HeyGen 已完成但未返回视频地址"}
+        _log_usage(user_id, provider_job_id, "", "completed", body, payload)
+        return {"success": True, "provider_job_id": str(provider_job_id), "provider": "heygen_cli", "video_url": str(video_url), "raw": payload}
 
-    try:
-        payload = _http_json(
-            f"{HEYGEN_API_BASE}/{HEYGEN_VERSION}/videos",
-            acct["api_key"],
-            body=body,
-            method="POST",
-            timeout=60,
-        )
-    except Exception as e:
-        _log_usage(user_id, "", "", "failed", body, {"error": str(e)})
-        return {"success": False, "error": str(e)}
-
-    data = payload.get("data") or {}
-    provider_job_id = data.get("video_id") or ""
-    if not provider_job_id:
-        _log_usage(user_id, "", "", "failed", body, payload)
-        return {
-            "success": False,
-            "error": f"HeyGen 未返回 video_id: {json.dumps(payload)[:300]}",
-        }
-
-    _log_usage(user_id, provider_job_id, "", "submitted", body, payload)
-
-    return {
-        "success": True,
-        "provider_job_id": provider_job_id,
-        "provider": "heygen",
-        "raw": payload,
-    }
-
+    return {"success": False, "error": "HeyGen 网站账号未连接。请先在本机完成 heygen auth login --oauth 后重试。"}
 
 def get_video_status(
     provider_job_id: str,
@@ -717,7 +843,7 @@ def download_video(
 # ── 队列 dispatcher 用的包装器 ─────────────────────────
 def generate_digital_human_job(
     script_text: str = "",
-    audio_file: str = "",          # noqa: ARG001  预留
+    audio_file: str = "",
     avatar_id: str = "",
     voice_id: str = "",
     output_dir: str = "",
@@ -737,6 +863,7 @@ def generate_digital_human_job(
 
     submit = submit_video(
         script_text=script_text,
+        audio_file=audio_file,
         avatar_id=avatar_id,
         voice_id=voice_id,
         title=title or "HeyGen数字人口播",
@@ -746,6 +873,16 @@ def generate_digital_human_job(
     if not submit.get("success"):
         return submit
     provider_job_id = submit["provider_job_id"]
+
+    # CLI --wait returns a completed asset synchronously; reuse the existing
+    # downloader and do not re-poll a second API transport.
+    if submit.get("provider") == "heygen_cli":
+        if not output_dir:
+            output_dir = os.path.expanduser("~/Library/Application Support/qingyu-clone/heygen_output")
+        dl = download_video(submit.get("video_url", ""), output_dir, f"{provider_job_id}.mp4", user_id)
+        if not dl.get("success"):
+            return {"success": False, "error": dl.get("error", "下载失败"), "provider_job_id": provider_job_id}
+        return {"success": True, "output_file": dl["output_file"], "provider": "heygen_cli", "provider_job_id": provider_job_id, "video_url": submit.get("video_url", ""), "size": dl.get("size", 0)}
 
     deadline = time.time() + max(60, int(timeout_seconds))
     last_status = "pending"
@@ -833,6 +970,8 @@ def generate_digital_human_job(
 
 def test_connection(api_key: str = "", user_id: str | None = None) -> dict:
     """测试保存的或临时传入的 API Key 是否可用。"""
+    if not api_key and _cli_connection() is not None:
+        return {"success": True, "connection_mode": "oauth", "message": "HeyGen 网站账号连接正常"}
     if not api_key:
         # 用已保存的
         try:
@@ -857,3 +996,20 @@ def test_connection(api_key: str = "", user_id: str | None = None) -> dict:
         "api_key_masked": _mask_key(api_key),
         "message": "连接正常",
     }
+
+
+def begin_oauth_login() -> dict:
+    """Open the official HeyGen OAuth page without persisting a browser cookie."""
+    cli = _heygen_cli()
+    if not cli:
+        return {"success": False, "error": "未安装 HeyGen CLI"}
+    try:
+        subprocess.Popen(
+            [cli, "auth", "login", "--oauth"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as e:
+        return {"success": False, "error": f"无法打开 HeyGen 登录页: {e}"}
+    return {"success": True, "message": "已打开 HeyGen 网站，请完成登录后点击“检查连接”"}
